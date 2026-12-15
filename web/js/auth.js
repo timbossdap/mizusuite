@@ -163,7 +163,13 @@ async function onSignedIn(session) {
   setTimeout(() => {
     loadTasks().catch((error) => console.warn("Initial task load failed:", error));
   }, 0);
-  render();
+  // A tool launcher (?tool=calendar, etc.) opens before the first paint so the
+  // Tasks screen never flashes in between.
+  let launchApplied = false;
+  if (typeof window.mizusuiteApplyLaunchTool === "function") {
+    try { launchApplied = window.mizusuiteApplyLaunchTool(); } catch (_) { launchApplied = false; }
+  }
+  if (!launchApplied) render();
 }
 
 async function handleSignOut() {

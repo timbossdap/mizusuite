@@ -154,11 +154,35 @@ function renderConnectedFeeds() {
 // Quick Add Global Bar
 if (window.DatePicker) DatePicker.attach("quickAddDate", "quickAddDateBtn", { allowTime: true });
 
+let quickAddAttachments = [];
+
+function renderQuickAddAttachments() {
+  const box = $("quickAddAttachments");
+  if (!box || !window.Attachments) return;
+  window.Attachments.renderEditor(
+    box,
+    quickAddAttachments,
+    (list) => { quickAddAttachments = list; },
+    { label: "Add image" }
+  );
+}
+
+function resetQuickAddAttachments() {
+  quickAddAttachments = [];
+  renderQuickAddAttachments();
+}
+
+window.setQuickAddAttachments = function (list) {
+  quickAddAttachments = Array.isArray(list) ? list : [];
+  renderQuickAddAttachments();
+};
+
 function openQuickAdd() {
   // Quick Add lives in the Tasks view, so leave Mail before showing it.
   if (typeof mailIsOpen === "function" && mailIsOpen() && typeof mailClose === "function") {
     mailClose({ silent: true });
   }
+  renderQuickAddAttachments();
   if (currentProject) $("quickAddProject").value = currentProject;
   if (currentTag && !$("quickAddTags").value.trim()) $("quickAddTags").value = currentTag;
   if ((currentView === "today" || currentView === "upcoming") && !$("quickAddDate").value) {
@@ -175,7 +199,11 @@ function openQuickAdd() {
 
 $("quickAddBtn").addEventListener("click", openQuickAdd);
 $("standardInlineAddBtn").addEventListener("click", openQuickAdd);
-$("quickAddCancel").addEventListener("click", () => $("quickAdd").classList.add("hidden"));
+$("quickAddCancel").addEventListener("click", () => {
+  $("quickAdd").classList.add("hidden");
+  if ($("quickAddNotes")) $("quickAddNotes").value = "";
+  resetQuickAddAttachments();
+});
 $("quickAddSave").addEventListener("click", saveQuickAdd);
 $("quickAddInput").addEventListener("keydown", (e) => { if (e.key === "Enter") saveQuickAdd(); });
 $("quickAddInput").addEventListener("input", renderSmartPreview);
@@ -209,21 +237,25 @@ function saveQuickAdd() {
 
   addTask({
     title,
+    notes: $("quickAddNotes") ? $("quickAddNotes").value.trim() : "",
     project: parsed.project || $("quickAddProject").value,
     due_at, has_time,
     priority: parsed.priority || parseInt($("quickAddPriority").value, 10),
     recurrence_rule: parsed.recurrence || $("quickAddRecurrence").value || null,
     tags,
+    attachments: quickAddAttachments.slice(),
   });
 
   $("quickAddInput").value = "";
   if (window.DatePicker) DatePicker.setValue("quickAddDate", "");
   else $("quickAddDate").value = "";
   $("quickAddTags").value = "";
+  if ($("quickAddNotes")) $("quickAddNotes").value = "";
   $("quickAddRecurrence").value = "";
   $("quickAddPriority").value = "4";
   $("smartPreview").classList.add("hidden");
   $("quickAdd").classList.add("hidden");
+  resetQuickAddAttachments();
 }
 
 $("toggleCompleted").addEventListener("click", () => {

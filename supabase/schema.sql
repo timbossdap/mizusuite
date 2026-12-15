@@ -13,6 +13,7 @@ create table if not exists tasks (
   has_time boolean default false,      -- whether due_at carries a meaningful time or is just a date
   tags text[] default '{}',
   recurrence_rule text,                -- e.g. 'daily' | 'weekday' | 'weekly' | 'monthly' | 'every:3:days'
+  attachments jsonb not null default '[]'::jsonb, -- compressed image attachment objects
   completed boolean default false,
   completed_at timestamptz,
   position int default 0,

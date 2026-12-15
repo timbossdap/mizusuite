@@ -15,7 +15,9 @@
 
   var ORDER_KEY = "mizusuite.railOrder";
   var APPS = ["tasks", "calendar", "mail", "word"];
-  var DRAG_THRESHOLD = 4; // px the pointer must travel before a press becomes a drag
+  var DRAG_THRESHOLD = 4; // px the pointer must travel before a mouse press becomes a drag
+  var HOLD_MS = 1500; // touch bottom bar: hold this long before dragging
+  var HOLD_CANCEL_MOVE = 12; // px of drift allowed while holding
   var SETTLE_MS = 200;
 
   var drag = null;
@@ -48,6 +50,28 @@
   function rails() {
     return Array.prototype.slice.call(document.querySelectorAll(".app-rail"));
   }
+
+  /** The mobile bottom bar lays the rail out as a row; the desktop rail is a column. */
+  function isHorizontalRail(rail) {
+    if (!rail) return false;
+    try {
+      var style = window.getComputedStyle(rail);
+      return /^(row|row-reverse)/.test(style.flexDirection || "");
+    } catch (err) {
+      return false;
+    }
+  }
+
+  /** Highlight the active app (or clear all app highlights when null). */
+  function setRailActive(active) {
+    rails().forEach(function (rail) {
+      appButtons(rail).forEach(function (button) {
+        button.classList.toggle("active", !!active && appIdOf(button) === active);
+      });
+    });
+  }
+
+  window.mizusuiteSetRailActive = setRailActive;
 
   /* ---------- persistence ---------- */
 
@@ -123,15 +147,48 @@
       rail: rail,
       startX: event.clientX,
       startY: event.clientY,
+      lastX: event.clientX,
+      lastY: event.clientY,
+      horizontal: isHorizontalRail(rail),
+      requiresHold: isHorizontalRail(rail),
+      holdTimer: null,
       started: false,
       placeholder: null,
       rect: null,
       grabX: 0,
       grabY: 0
     };
+
+    // On the phone bottom bar a tap switches apps, so dragging has to be
+    // armed by holding the button for 1.5 seconds first.
+    if (drag.requiresHold) {
+      el.classList.add("rail-hold-pending");
+      drag.holdTimer = setTimeout(function () {
+        if (!drag || drag.el !== el || drag.started) return;
+        drag.holdTimer = null;
+        el.classList.remove("rail-hold-pending");
+        beginDrag({ clientX: drag.lastX, clientY: drag.lastY });
+        if (navigator.vibrate) {
+          try {
+            navigator.vibrate(16);
+          } catch (err) {
+            /* no haptics on this surface */
+          }
+        }
+      }, HOLD_MS);
+    }
     window.addEventListener("pointermove", onPointerMove, { passive: false });
     window.addEventListener("pointerup", onPointerUp);
     window.addEventListener("pointercancel", onPointerCancel);
+  }
+
+  function clearHold(d) {
+    if (!d) return;
+    if (d.holdTimer) {
+      clearTimeout(d.holdTimer);
+      d.holdTimer = null;
+    }
+    if (d.el) d.el.classList.remove("rail-hold-pending");
   }
 
   function beginDrag(event) {
@@ -147,7 +204,11 @@
     placeholder.setAttribute("aria-hidden", "true");
     placeholder.style.width = rect.width + "px";
     placeholder.style.height = rect.height + "px";
-    placeholder.style.flex = "0 0 " + rect.height + "px";
+    // The rail is a column on desktop but a row in the phone bottom bar; the
+    // placeholder's flex basis must follow that axis or the gap has zero width.
+    placeholder.style.flex = drag.horizontal
+      ? "0 0 " + rect.width + "px"
+      : "0 0 " + rect.height + "px";
     drag.rail.insertBefore(placeholder, el);
     drag.placeholder = placeholder;
 
@@ -165,7 +226,7 @@
 
     document.body.classList.add("rail-dragging");
     window.addEventListener("contextmenu", onContextMenu);
-    if (navigator.vibrate) {
+    if (!drag.requiresHold && navigator.vibrate) {
       try {
         navigator.vibrate(8);
       } catch (err) {
@@ -183,9 +244,17 @@
 
   function onPointerMove(event) {
     if (!drag) return;
+    drag.lastX = event.clientX;
+    drag.lastY = event.clientY;
 
     if (!drag.started) {
       var moved = Math.abs(event.clientX - drag.startX) + Math.abs(event.clientY - drag.startY);
+      if (drag.requiresHold) {
+        // Moving before the hold finishes cancels the drag; it must not turn
+        // an ordinary swipe into a reorder.
+        if (moved > HOLD_CANCEL_MOVE) endDrag(false);
+        return;
+      }
       if (moved < DRAG_THRESHOLD) return;
       beginDrag(event);
     }
@@ -196,15 +265,17 @@
       "translate(" + (event.clientX - drag.grabX - drag.rect.left) + "px, " +
       (event.clientY - drag.grabY - drag.rect.top) + "px)";
 
-    movePlaceholder(event.clientY);
-    autoScroll(event.clientY);
+    movePlaceholder(event.clientX, event.clientY);
+    autoScroll(event.clientX, event.clientY);
   }
 
   /* Put the gap where the pointer is, by comparing it to the middle of the
-     other app buttons in the rail. */
-  function movePlaceholder(pointerY) {
+     other app buttons along the rail's axis (vertical on desktop, horizontal
+     in the phone bottom bar). */
+  function movePlaceholder(pointerX, pointerY) {
     var rail = drag.rail;
     var placeholder = drag.placeholder;
+    var horizontal = drag.horizontal;
     var after = null;
 
     var others = appButtons(rail).filter(function (el) {
@@ -213,7 +284,10 @@
 
     for (var i = 0; i < others.length; i += 1) {
       var box = others[i].getBoundingClientRect();
-      if (pointerY < box.top + box.height / 2) {
+      var before = horizontal
+        ? pointerX < box.left + box.width / 2
+        : pointerY < box.top + box.height / 2;
+      if (before) {
         after = others[i];
         break;
       }
@@ -229,8 +303,16 @@
     }
   }
 
-  function autoScroll(pointerY) {
+  function autoScroll(pointerX, pointerY) {
     var rail = drag.rail;
+    if (drag.horizontal) {
+      if (rail.scrollWidth <= rail.clientWidth) return;
+      var hbox = rail.getBoundingClientRect();
+      var hedge = 36;
+      if (pointerX < hbox.left + hedge) rail.scrollLeft -= 10;
+      else if (pointerX > hbox.right - hedge) rail.scrollLeft += 10;
+      return;
+    }
     if (rail.scrollHeight <= rail.clientHeight) return;
     var box = rail.getBoundingClientRect();
     var edge = 30;
@@ -242,6 +324,7 @@
     if (!drag) return;
     var current = drag;
     drag = null;
+    clearHold(current);
     window.removeEventListener("pointermove", onPointerMove);
     window.removeEventListener("pointerup", onPointerUp);
     window.removeEventListener("pointercancel", onPointerCancel);
@@ -355,6 +438,9 @@
       el.addEventListener("dragstart", function (event) {
         event.preventDefault();
       });
+      el.addEventListener("contextmenu", function (event) {
+        event.preventDefault();
+      });
     });
   }
 
@@ -392,7 +478,7 @@
     if (drag) endDrag(false);
   });
 
-  window.RailDrag = { applyOrder: applyOrder, order: function () {
+  window.RailDrag = { applyOrder: applyOrder, setActive: setRailActive, order: function () {
     var rail = document.getElementById("appRail");
     return rail ? orderOf(rail) : readOrder();
   } };

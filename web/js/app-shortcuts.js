@@ -13,8 +13,10 @@
   "use strict";
 
   var TOOLS = ["tasks", "calendar", "mail", "word"];
+  var RESUME_KEY = "mizusuite_reload_resume";
   var pendingTool = null;
   var observer = null;
+  var waitTimer = null;
 
   function appEl() {
     return document.getElementById("app");
@@ -27,6 +29,22 @@
 
   /* ---------- reading the launch request ---------- */
 
+  /** A service-worker update reload (or any quick reload) shouldn't drop the
+   *  tool this launch opened. notifications.js stores it just before reloading. */
+  function recentReloadTool() {
+    try {
+      var raw = sessionStorage.getItem(RESUME_KEY);
+      if (!raw) return null;
+      sessionStorage.removeItem(RESUME_KEY);
+      var saved = JSON.parse(raw);
+      if (!saved || !saved.tool || TOOLS.indexOf(saved.tool) === -1) return null;
+      if (!saved.at || Date.now() - saved.at > 120000) return null;
+      return saved.tool;
+    } catch (err) {
+      return null;
+    }
+  }
+
   function toolFromLocation() {
     var tool = null;
     try {
@@ -36,9 +54,14 @@
         tool = location.hash.replace(/^#\/?/, "").split(/[?&]/)[0].toLowerCase();
       }
     } catch (err) {
-      return null;
+      return recentReloadTool();
     }
-    if (TOOLS.indexOf(tool) === -1) return null;
+    if (TOOLS.indexOf(tool) === -1) {
+      // A launch without ?tool after an automatic reload (sync/service-worker
+      // update) keeps the tool the reload interrupted.
+      tool = recentReloadTool();
+      if (!tool) return null;
+    }
 
     // Consume the request so a reload, a bookmark or an in-app navigation does
     // not pull the user back into that tool.
@@ -113,24 +136,60 @@
 
   /* ---------- waiting for sign-in ---------- */
 
+  var readyActionsDone = false;
+
+  function runReadyActionsOnce() {
+    if (readyActionsDone || !appReady()) return;
+    readyActionsDone = true;
+    afterReadyActions();
+  }
+
   function flush() {
-    if (!pendingTool || !appReady()) return;
+    if (!appReady()) return;
+    if (pendingTool) {
+      var tool = pendingTool;
+      pendingTool = null;
+      stopWaiting();
+      openTool(tool);
+      readyActionsDone = true;
+      afterReadyActions();
+      return;
+    }
+    runReadyActionsOnce();
+    stopWaiting();
+  }
+
+  /**
+   * Called by auth.js just before the first render so a tool launch paints
+   * straight into its own screen instead of painting Tasks and swapping.
+   */
+  window.mizusuiteApplyLaunchTool = function () {
+    if (!pendingTool || !appReady()) return false;
     var tool = pendingTool;
     pendingTool = null;
     stopWaiting();
-    setTimeout(function () {
-      openTool(tool);
-    }, 60);
-  }
+    var opened = openTool(tool);
+    readyActionsDone = true;
+    afterReadyActions();
+    return opened;
+  };
 
   function stopWaiting() {
     if (observer) {
       observer.disconnect();
       observer = null;
     }
+    if (waitTimer) {
+      clearInterval(waitTimer);
+      waitTimer = null;
+    }
   }
 
   function waitForApp() {
+    if (appReady()) {
+      flush();
+      return;
+    }
     var app = appEl();
     if (app && !observer && typeof MutationObserver === "function") {
       observer = new MutationObserver(function () {
@@ -141,23 +200,58 @@
     // Also check on a short timer: onSignedIn only toggles the class, but a
     // cached render can finish later than the class change.
     var tries = 0;
-    var timer = setInterval(function () {
-      tries += 1;
-      if (appReady()) flush();
-      if (!pendingTool || tries > 150) clearInterval(timer); // 30s at 200ms
-    }, 200);
+    if (!waitTimer) {
+      waitTimer = setInterval(function () {
+        tries += 1;
+        if (appReady()) flush();
+        if (readyActionsDone) {
+          stopWaiting();
+        } else if (tries > 150) {
+          if (pendingTool) stopWaiting();
+          else if (waitTimer) {
+            clearInterval(waitTimer);
+            waitTimer = null;
+          }
+        }
+      }, 100);
+    }
+  }
+
+  /* ---------- native Android share / calendar actions ---------- */
+
+  var nativeActionChecked = false;
+
+  function consumeNativeAction() {
+    if (nativeActionChecked) return;
+    if (!window.AndroidBridge || typeof window.AndroidBridge.getPendingAction !== "function") return;
+    nativeActionChecked = true;
+    try {
+      var raw = window.AndroidBridge.getPendingAction();
+      if (!raw) return;
+      var payload = JSON.parse(raw);
+      if (payload && typeof window.mizusuiteHandlePendingAction === "function") {
+        window.mizusuiteHandlePendingAction(payload);
+      }
+    } catch (err) {
+      console.warn("Could not read the shared action:", err);
+    }
+  }
+
+  function afterReadyActions() {
+    consumeNativeAction();
+    if (typeof window.mizusuiteHandleUrlAction === "function") {
+      try { window.mizusuiteHandleUrlAction(); } catch (_) {}
+    }
   }
 
   /* ---------- wiring ---------- */
 
   var initial = toolFromLocation();
-  if (initial) {
-    pendingTool = initial;
-    if (document.readyState === "loading") {
-      document.addEventListener("DOMContentLoaded", waitForApp);
-    } else {
-      waitForApp();
-    }
+  if (initial) pendingTool = initial;
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", waitForApp);
+  } else {
+    waitForApp();
   }
 
   // A hash-only change (mizusuite://mail while the page is already open, or a

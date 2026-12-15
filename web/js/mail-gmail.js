@@ -1927,6 +1927,35 @@ async function mailGmailConnect(hint) {
   }
 }
 
+// Restores what this device already knows about Gmail from localStorage only.
+// It never opens Google's token popup or calls the Gmail API, so a cold start
+// (or a signed-in launch of another tool) stays silent. Network work starts
+// when the person actually opens Mail or presses Refresh.
+function mailGmailHydrateLocal() {
+  if (!currentUser) return false;
+  mailGmailEnsureAccounts();
+  const meta = mailGmailAccountMeta();
+  mailGmailState.initializedFor = currentUser.id;
+  mailGmailState.needsReconnect = false;
+  if (!meta) {
+    mailGmailState.tokens = null;
+    mailGmailState.connected = false;
+    mailGmailState.profile = null;
+    return false;
+  }
+  mailGmailState.profile = meta;
+  const tokens = mailGmailLoadStoredTokens(meta.id);
+  if (!tokens) {
+    mailGmailState.tokens = null;
+    mailGmailState.connected = false;
+    mailGmailState.needsReconnect = true;
+    return false;
+  }
+  mailGmailState.tokens = tokens;
+  mailGmailState.connected = true;
+  return true;
+}
+
 async function mailGmailRestore() {
   if (!currentUser) return false;
   mailGmailEnsureAccounts();
@@ -2015,7 +2044,7 @@ async function mailGmailOnSignedIn() {
     if (typeof mailUpdateRailBadge === "function") mailUpdateRailBadge();
     return;
   }
-  await mailGmailRestore();
+  mailGmailHydrateLocal();
   if (typeof mailUpdateRailBadge === "function") mailUpdateRailBadge();
   if (typeof mailIsOpen === "function" && mailIsOpen() && typeof mailRenderAll === "function") {
     mailRenderAll();

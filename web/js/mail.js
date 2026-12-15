@@ -50,6 +50,10 @@ function mailIsOpen() {
 }
 
 function mailSetRailActive(active) {
+  if (typeof window.mizusuiteSetRailActive === "function") {
+    window.mizusuiteSetRailActive(active);
+    return;
+  }
   document.querySelectorAll("#appRail .rail-app[data-rail-app]").forEach((button) => {
     button.classList.toggle("active", button.dataset.railApp === active);
   });
@@ -1002,7 +1006,9 @@ function mailClose(options = {}) {
   } else {
     $("menuBtn").classList.add("hidden");
   }
-  mailSetRailActive("tasks");
+  if (app.classList.contains("word-open")) mailSetRailActive("word");
+  else if (typeof currentView !== "undefined" && currentView === "calendar") mailSetRailActive("calendar");
+  else mailSetRailActive("tasks");
   if (!options.silent && typeof render === "function") render();
 }
 

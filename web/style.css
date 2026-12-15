@@ -5639,8 +5639,22 @@ input::placeholder, textarea::placeholder { color: var(--app-text-muted); }
 
 /* Draggable rail icons (js/rail-drag.js). touch-action keeps the press from
    turning into a page scroll in the Android WebView. */
-.rail-app { touch-action: none; -webkit-user-select: none; user-select: none; cursor: grab; }
+.rail-app { touch-action: none; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; cursor: grab; }
 .rail-app:active { cursor: grabbing; }
+.rail-app.rail-hold-pending::after {
+  content: "";
+  position: absolute;
+  inset: 2px;
+  border-radius: 10px;
+  border: 2px solid color-mix(in srgb, var(--app-primary) 70%, transparent);
+  opacity: .2;
+  pointer-events: none;
+  animation: rail-hold-arm 1.5s linear forwards;
+}
+@keyframes rail-hold-arm {
+  from { opacity: .15; transform: scale(.9); }
+  to { opacity: .95; transform: scale(1); }
+}
 .rail-app.rail-dragging {
   cursor: grabbing;
   border-radius: 14px;
@@ -7151,6 +7165,9 @@ body.mail-resizing * { cursor: col-resize !important; user-select: none !importa
 .cal-dot-feeds { background: var(--cal-feed); }
 .cal-dot-birthdays { background: var(--cal-birthday); }
 .cal-dot-holidays { background: var(--cal-holiday); }
+.cal-dot-event { background: var(--app-primary); }
+.cal-pill-event { background: color-mix(in srgb, var(--app-primary) 22%, transparent); }
+.cal-block-event { background: color-mix(in srgb, var(--app-primary) 22%, transparent); }
 .cal-dot-overdue { background: #ff8a8a; }
 .cal-src-dot {
   width: 7px;
@@ -7207,7 +7224,21 @@ body.mail-resizing * { cursor: col-resize !important; user-select: none !importa
   font-size: 13px;
   min-width: 0;
 }
-.cal-sheet-row #calBdayTags { flex: 1 1 150px; }
+.cal-sheet-row #calBdayTags,
+.cal-sheet-row #calEventTitleInput,
+.cal-sheet-row #calEventLocationInput { flex: 1 1 150px; }
+.cal-sheet-row input[type="date"],
+.cal-sheet-row input[type="time"] {
+  padding: 6px 10px;
+  border: 1px solid var(--app-border-soft);
+  border-radius: 11px;
+  background: var(--app-bg);
+  color: var(--app-text-primary);
+  font-family: inherit;
+  font-size: 13px;
+  min-width: 0;
+  color-scheme: dark;
+}
 .cal-sheet-row select:focus,
 .cal-sheet-row input[type="text"]:focus { outline: none; border-color: var(--app-primary); }
 .cal-sheet-actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 2px; }
@@ -8170,15 +8201,51 @@ button.cal-canvas-row:hover { background: color-mix(in srgb, var(--cal-canvas) 1
 }
 .cal-event-modal.hidden { display: none; }
 .cal-event-card {
-  width: min(520px, 100%);
+  width: min(560px, 100%);
   max-height: 84vh;
-  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
   padding: 18px 18px 14px;
   border: 1px solid var(--app-border);
   border-radius: 22px;
   background: color-mix(in srgb, var(--app-card) 98%, var(--app-bg));
   box-shadow: 0 24px 70px rgba(0, 0, 0, .55);
 }
+.cal-event-card-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding-right: 2px;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.cal-event-card-body::-webkit-scrollbar { display: none; }
+.cal-event-notes-label,
+.cal-event-attachments-label {
+  display: block;
+  margin: 0 0 5px;
+  font-family: var(--font-label);
+  font-size: 10px;
+  letter-spacing: .1em;
+  text-transform: uppercase;
+  color: var(--app-text-muted);
+}
+.cal-event-attachments-label { margin-top: 14px; }
+.cal-event-notes {
+  width: 100%;
+  min-height: 110px;
+  resize: vertical;
+  padding: 10px 12px;
+  border: 1px solid var(--app-border-soft);
+  border-radius: 12px;
+  background: var(--app-bg);
+  color: var(--app-text-primary);
+  font-family: inherit;
+  font-size: 14px;
+  line-height: 1.5;
+}
+.cal-event-notes:focus { outline: none; border-color: var(--app-primary); }
 .cal-event-card-head {
   display: flex;
   align-items: center;
@@ -8426,6 +8493,177 @@ button.cal-canvas-row:hover { background: color-mix(in srgb, var(--cal-canvas) 1
     border-radius: 0;
     padding: calc(16px + env(safe-area-inset-top, 0px)) 18px calc(18px + env(safe-area-inset-bottom, 0px));
   }
-  .cal-event-card-title { font-size: 28px; margin-top: 4px; }
-  .cal-event-card-foot { margin-top: auto; }
+  .cal-event-card-title { font-size: 24px; margin-top: 4px; }
+}
+
+/* ---------- Open event notes page (all sizes) ---------- */
+.cal-event-card-foot {
+  flex: 0 0 auto;
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--app-border-soft);
+  align-items: center;
+}
+.cal-event-card-foot .btn-secondary { margin-right: auto; }
+
+/* ---------- Shared image attachments ---------- */
+.attachment-editor { display: flex; flex-direction: column; gap: 8px; }
+.attachment-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(78px, 1fr));
+  gap: 8px;
+}
+.attachment-thumb {
+  position: relative;
+  margin: 0;
+  aspect-ratio: 1;
+  border-radius: 10px;
+  overflow: hidden;
+  border: 1px solid var(--app-border-soft);
+  background: var(--app-bg);
+}
+.attachment-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+  cursor: zoom-in;
+}
+.attachment-remove {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  width: 20px;
+  height: 20px;
+  border: none;
+  border-radius: 50%;
+  background: rgba(15, 8, 13, .78);
+  color: #fff;
+  font-size: 11px;
+  line-height: 1;
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+}
+.attachment-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.attachment-add-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 11px;
+  border: 1px dashed var(--app-border-soft);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--app-text-secondary);
+  font-family: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.attachment-add-btn:hover { color: var(--app-text-primary); border-color: var(--app-primary); }
+.attachment-add-btn:disabled { opacity: .45; cursor: default; }
+.attachment-file-input { display: none; }
+.attachment-limit { font-size: 11px; color: var(--app-text-muted); }
+.attachment-viewer {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: rgba(6, 3, 5, .9);
+}
+.attachment-viewer img {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+  border-radius: 10px;
+  box-shadow: 0 20px 70px rgba(0, 0, 0, .6);
+}
+.attachment-viewer-close {
+  position: absolute;
+  top: calc(12px + env(safe-area-inset-top, 0px));
+  right: 14px;
+  width: 38px;
+  height: 38px;
+  border: none;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, .12);
+  color: #fff;
+  font-size: 17px;
+  cursor: pointer;
+}
+.task-edit-attachments,
+.cal-event-attachments,
+.quick-add-attachments { margin-top: 6px; }
+.quick-add-attachments:empty { display: none; }
+.quick-add-notes {
+  width: 100%;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--app-text-primary);
+  font-size: 13px;
+  margin: -4px 0 8px;
+}
+.task-attachment-count {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: var(--app-text-muted);
+  font-size: 12px;
+}
+
+/* ---------- Phone calendar fixes ----------
+   The event notes page is a real popup inset 15px from every edge, not a
+   full-screen takeover. Scrollbars stay hidden on the phone calendar surfaces
+   and the agenda/event panels span the full width. */
+@media (max-width: 780px) {
+  .app.calendar-open .cal-stream,
+  .app.calendar-open .cal-side,
+  .app.calendar-open .cal-event-card-body,
+  .app.calendar-open .cal-body-phone {
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+  }
+  .app.calendar-open .cal-stream::-webkit-scrollbar,
+  .app.calendar-open .cal-side::-webkit-scrollbar,
+  .app.calendar-open .cal-event-card-body::-webkit-scrollbar { display: none; }
+  .app.calendar-open .cal-body-phone,
+  .app.calendar-open .cal-stream,
+  .app.calendar-open .cal-event { width: 100%; max-width: none; }
+
+  .cal-event-modal {
+    padding: 15px;
+    align-items: center;
+    justify-content: center;
+  }
+  .cal-event-card {
+    width: 100%;
+    height: auto;
+    max-height: calc(100dvh - 30px);
+    border: 1px solid var(--app-border);
+    border-radius: 22px;
+    padding: 16px 16px calc(12px + env(safe-area-inset-bottom, 0px) * .4);
+  }
+  .cal-event-card-title { font-size: 24px; margin-top: 2px; }
+  .cal-event-card-body { overflow-y: auto; }
+  .cal-event-notes { min-height: 96px; }
+
+  /* The global quick add is a floating sheet over the calendar on a phone,
+     and disappears with the keyboard instead of staying behind. */
+  .app.calendar-open #quickAdd {
+    position: fixed;
+    left: 15px;
+    right: 15px;
+    top: calc(15px + env(safe-area-inset-top, 0px));
+    z-index: 280;
+    margin: 0;
+    max-height: calc(100dvh - 30px);
+    overflow-y: auto;
+    scrollbar-width: none;
+    background: color-mix(in srgb, var(--app-card) 98%, var(--app-bg));
+    box-shadow: 0 22px 70px rgba(0, 0, 0, .55);
+  }
+  .app.calendar-open #quickAdd::-webkit-scrollbar { display: none; }
 }

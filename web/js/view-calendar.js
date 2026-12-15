@@ -16,6 +16,8 @@
 const CAL_LAYERS_KEY = "tasks_calendar_layers_v1";
 const CAL_MODE_KEY = "tasks_calendar_mode_v1";
 const CAL_BIRTHDAYS_KEY = "tasks_birthdays_v1";
+const CAL_EVENT_NOTES_KEY = "tasks_calendar_event_notes_v1";
+const CAL_CUSTOM_EVENTS_KEY = "tasks_calendar_custom_events_v1";
 const CAL_ASSESSMENT_TTL_MS = 60 * 1000;
 const CAL_ASSESSMENT_TIMEOUT_MS = 20000;
 const CAL_HOUR_PX = 52;
@@ -35,6 +37,12 @@ let calendarDrawerOpen = false;
 let calendarLayers = readCalendarLayers();
 let calendarBirthdays = readCalendarBirthdays();
 let calendarBirthdayFormOpen = false;
+let calendarEventFormOpen = false;
+let calendarCustomEvents = readCalendarCustomEvents();
+let calendarActiveEvent = null;
+let calendarEventAttachments = [];
+let calendarEventDirty = false;
+let calendarEventScope = null;
 let calendarAssessments = [];
 let calendarAssessmentIndex = new Map();
 let calendarAssessmentsLoading = false;
@@ -134,6 +142,119 @@ function saveCalendarBirthdays() {
   try {
     localStorage.setItem(CAL_BIRTHDAYS_KEY, JSON.stringify(calendarBirthdays));
   } catch (_) {}
+}
+
+// Event notes and user-created events are local to the signed-in account, so
+// one person's calendar notes do not show up under another account.
+function calendarLocalScope(prefix) {
+  const uid = typeof currentUser !== "undefined" && currentUser && currentUser.id ? currentUser.id : "guest";
+  return prefix + "_" + uid;
+}
+
+function readCalendarCustomEvents() {
+  try {
+    const raw = localStorage.getItem(calendarLocalScope(CAL_CUSTOM_EVENTS_KEY));
+    if (raw === null) {
+      // Keep events that predate per-user scoping.
+      const legacy = localStorage.getItem(CAL_CUSTOM_EVENTS_KEY);
+      if (!legacy) return [];
+    }
+    const stored = JSON.parse(raw || localStorage.getItem(CAL_CUSTOM_EVENTS_KEY) || "[]");
+    if (!Array.isArray(stored)) return [];
+    return stored
+      .filter((ev) => ev && ev.id && ev.title && /^\d{4}-\d{2}-\d{2}$/.test(String(ev.date || "")))
+      .map((ev) => ({
+        id: String(ev.id),
+        title: String(ev.title),
+        date: String(ev.date),
+        time: /^\d{2}:\d{2}$/.test(String(ev.time || "")) ? String(ev.time) : "",
+        location: typeof ev.location === "string" ? ev.location : "",
+        notes: typeof ev.notes === "string" ? ev.notes : "",
+        attachments: typeof window.Attachments !== "undefined"
+          ? window.Attachments.list(ev.attachments)
+          : (Array.isArray(ev.attachments) ? ev.attachments : []),
+        created_at: ev.created_at || "",
+      }));
+  } catch (_) {
+    return [];
+  }
+}
+
+function saveCalendarCustomEvents() {
+  try {
+    localStorage.setItem(calendarLocalScope(CAL_CUSTOM_EVENTS_KEY), JSON.stringify(calendarCustomEvents));
+  } catch (_) {}
+}
+
+function readCalendarEventNotes() {
+  try {
+    const stored = JSON.parse(localStorage.getItem(calendarLocalScope(CAL_EVENT_NOTES_KEY)) || "{}");
+    return stored && typeof stored === "object" && !Array.isArray(stored) ? stored : {};
+  } catch (_) {
+    return {};
+  }
+}
+
+function calendarLocalEventNote(id) {
+  const all = readCalendarEventNotes();
+  const entry = all[id];
+  if (!entry || typeof entry !== "object") return { notes: "", attachments: [] };
+  return {
+    notes: typeof entry.notes === "string" ? entry.notes : "",
+    attachments: typeof window.Attachments !== "undefined"
+      ? window.Attachments.list(entry.attachments)
+      : (Array.isArray(entry.attachments) ? entry.attachments : []),
+  };
+}
+
+function saveCalendarLocalEventNote(id, data) {
+  const all = readCalendarEventNotes();
+  all[id] = { notes: data.notes || "", attachments: Array.isArray(data.attachments) ? data.attachments : [] };
+  try {
+    localStorage.setItem(calendarLocalScope(CAL_EVENT_NOTES_KEY), JSON.stringify(all));
+  } catch (_) {}
+}
+
+/** Re-reads the per-account local events when the signed-in account changes. */
+function calendarSyncEventScope() {
+  const scope = calendarLocalScope("");
+  if (calendarEventScope === scope) return;
+  calendarEventScope = scope;
+  calendarCustomEvents = readCalendarCustomEvents();
+}
+
+function calendarFormatEventTime(time) {
+  const m = /^(\d{1,2}):(\d{2})$/.exec(String(time || ""));
+  if (!m) return "";
+  const d = new Date(2000, 0, 1, Number(m[1]), Number(m[2]));
+  return d.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+}
+
+function calendarCustomEventItemsForDate(date) {
+  calendarSyncEventScope();
+  const key = toLocalDateKey(date);
+  return calendarCustomEvents
+    .filter((ev) => ev.date === key)
+    .map((ev) => {
+      let minutes = null;
+      const m = /^(\d{1,2}):(\d{2})$/.exec(ev.time || "");
+      if (m) minutes = Number(m[1]) * 60 + Number(m[2]);
+      return {
+        id: `event:${ev.id}`,
+        kind: "event",
+        timed: minutes != null,
+        minutes,
+        sort: minutes != null ? minutes : 24 * 60 + 2,
+        time: minutes != null ? calendarFormatEventTime(ev.time) : "",
+        title: ev.title || "Untitled event",
+        project: ev.location || "",
+        priority: 4,
+        task: null,
+        meta: null,
+        location: ev.location || "",
+        customEvent: ev,
+      };
+    });
 }
 
 // ---------- Canvas data ----------
@@ -343,6 +464,7 @@ function calendarItemsForDate(date) {
 
   if (calendarLayers.birthdays) items.push(...calendarBirthdayItemsForDate(date));
   if (calendarLayers.holidays) items.push(...calendarHolidayItemsForDate(date));
+  items.push(...calendarCustomEventItemsForDate(date));
 
   const manager = calendarManager();
   const events = manager && manager.getEventsForDate ? manager.getEventsForDate(date) || [] : [];
@@ -545,6 +667,21 @@ function calendarBirthdaySheetHtml() {
     <div class="cal-sheet-actions">
       <button type="button" class="btn-secondary" id="calBdayCancel">Cancel</button>
       <button type="submit" class="btn-primary">Save birthday</button>
+    </div>
+  </form>`;
+}
+
+function calendarEventSheetHtml() {
+  return `<form class="cal-sheet${calendarEventFormOpen ? "" : " hidden"}" id="calEventForm" aria-label="New event">
+    <input id="calEventTitleInput" class="cal-sheet-input" type="text" placeholder="Event title" autocomplete="off" aria-label="Event title" />
+    <div class="cal-sheet-row">
+      <input id="calEventDateInput" type="date" value="${toLocalDateKey(calendarSelected)}" aria-label="Event date" />
+      <input id="calEventTimeInput" type="time" aria-label="Event time" />
+      <input id="calEventLocationInput" type="text" placeholder="Location (optional)" aria-label="Event location" />
+    </div>
+    <div class="cal-sheet-actions">
+      <button type="button" class="btn-secondary" id="calEventCancel">Cancel</button>
+      <button type="submit" class="btn-primary">Save event</button>
     </div>
   </form>`;
 }
@@ -848,7 +985,10 @@ function calendarCanvasRowHtml(item) {
 }
 
 function calendarFeedRowHtml(item) {
-  const tone = item.kind === "birthday" ? "birthdays" : item.kind === "holiday" ? "holidays" : "feeds";
+  const tone = item.kind === "birthday" ? "birthdays"
+    : item.kind === "holiday" ? "holidays"
+    : item.kind === "event" ? "event"
+    : "feeds";
   const title = item.location ? `${item.title} · ${item.location}` : item.title;
   return `<div class="cal-feed-row" title="${escapeHtml(title)}">
     <span class="cal-feed-stripe cal-dot-${tone}"></span>
@@ -864,7 +1004,7 @@ function calendarAgendaHtml({ includeTasks = true } = {}) {
   const items = calendarItemsForDate(day);
   const canvas = items.filter((item) => item.kind === "canvas");
   const taskItems = includeTasks ? items.filter((item) => item.kind === "task") : [];
-  const feeds = items.filter((item) => ["feed", "birthday", "holiday"].includes(item.kind));
+  const feeds = items.filter((item) => ["feed", "birthday", "holiday", "event"].includes(item.kind));
 
   const showOverdue = isSameDay(day, new Date());
   const overdue = showOverdue
@@ -952,6 +1092,15 @@ function calendarIsPhoneLayout() {
 function calendarItemDescription(item) {
   if (!item) return "";
   if (item.task && item.task.notes) return String(item.task.notes).replace(/\s+/g, " ").trim();
+  if (item.kind === "event") {
+    const ev = item.customEvent || {};
+    const note = String(ev.notes || "").replace(/\s+/g, " ").trim();
+    if (note) return note;
+    const saved = calendarLocalEventNote(item.id);
+    const savedNote = String(saved.notes || "").replace(/\s+/g, " ").trim();
+    if (savedNote) return savedNote;
+    return ev.location || "Event";
+  }
   if (item.kind === "canvas") {
     const meta = item.meta || {};
     return [meta.course_name, meta.type, meta.weight != null ? `${meta.weight}%` : ""].filter(Boolean).join(" · ");
@@ -1066,12 +1215,15 @@ function renderCalendarView() {
   const caret = activeId === "calQuickInput" || activeId === "calBdayName" ? active.selectionStart : null;
   const focusedCell = active && active.dataset ? active.dataset.calDate : null;
 
+  calendarSyncEventScope();
+
   root.innerHTML = `<div class="cal-app${calendarDrawerOpen ? " side-open" : ""}">
     <div class="cal-drawer-backdrop" id="calDrawerBackdrop" aria-hidden="true"></div>
     ${calendarSidebarHtml()}
     <div class="cal-main">
       ${calendarToolbarHtml()}
       ${calendarBirthdaySheetHtml()}
+      ${calendarEventSheetHtml()}
       ${calendarBodyHtml()}
     </div>
     <div class="cal-create-scrim" id="calCreateScrim" aria-hidden="true"></div>
@@ -1087,6 +1239,12 @@ function renderCalendarView() {
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 21v-8a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8"></path><path d="M4 16h16"></path><path d="M12 11V7"></path><path d="M12 3.5c1 1.2 1.5 2 1.5 2.6a1.5 1.5 0 0 1-3 0c0-.6.5-1.4 1.5-2.6z"></path></svg>
         </span>
         Birthday
+      </button>
+      <button type="button" class="cal-create-pill" data-cal-create="event" role="menuitem">
+        <span class="cal-create-icon">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="18" rx="2" ry="2"></rect><line x1="16" y1="2" x2="16" y2="6"></line><line x1="8" y1="2" x2="8" y2="6"></line><line x1="3" y1="10" x2="21" y2="10"></line></svg>
+        </span>
+        Event
       </button>
       <button type="button" class="cal-create-pill" data-cal-create="note" role="menuitem">
         <span class="cal-create-icon">
@@ -1108,10 +1266,15 @@ function renderCalendarView() {
         </div>
         <h2 class="cal-event-card-title" id="calEventTitle"></h2>
         <p class="cal-event-card-meta" id="calEventMeta"></p>
-        <p class="cal-event-card-desc" id="calEventDesc"></p>
+        <div class="cal-event-card-body" id="calEventBody">
+          <label class="cal-event-notes-label" for="calEventNotes">Notes</label>
+          <textarea id="calEventNotes" class="cal-event-notes" rows="4" placeholder="Write notes, links, details…"></textarea>
+          <div class="cal-event-attachments-label">Images</div>
+          <div id="calEventAttachments" class="cal-event-attachments"></div>
+        </div>
         <div class="cal-event-card-foot">
-          <button type="button" class="btn-secondary" id="calEventDone">Close</button>
-          <button type="button" class="btn-primary hidden" id="calEventOpenTask">Open task</button>
+          <button type="button" class="btn-secondary hidden" id="calEventOpenTask">Open task</button>
+          <button type="button" class="btn-primary" id="calEventSave">Save</button>
         </div>
       </div>
     </div>
@@ -1144,6 +1307,191 @@ function renderCalendarView() {
 
   loadCalendarAssessments();
 }
+
+/* ---------- Event notes page (popup) ---------- */
+
+function calendarSetEventModal(open) {
+  const modal = $("calEventModal");
+  if (!modal) return;
+  modal.classList.toggle("hidden", !open);
+  modal.setAttribute("aria-hidden", open ? "false" : "true");
+  document.body.classList.toggle("cal-event-open", !!open);
+}
+
+function calendarCreateCustomEvent(data) {
+  calendarSyncEventScope();
+  const date = /^\d{4}-\d{2}-\d{2}$/.test(String((data && data.date) || ""))
+    ? String(data.date)
+    : toLocalDateKey(calendarSelected);
+  const time = /^\d{2}:\d{2}$/.test(String((data && data.time) || "")) ? String(data.time) : "";
+  const ev = {
+    id: "e" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
+    title: String((data && data.title) || "").trim() || "New event",
+    date,
+    time,
+    location: String((data && data.location) || "").trim(),
+    notes: String((data && data.notes) || ""),
+    attachments: Array.isArray(data && data.attachments) ? data.attachments : [],
+    created_at: new Date().toISOString(),
+  };
+  calendarCustomEvents.push(ev);
+  saveCalendarCustomEvents();
+  return ev;
+}
+
+function calendarEventNotesFor(item) {
+  if (!item) return { notes: "", attachments: [] };
+  if (item.task) {
+    return {
+      notes: item.task.notes || "",
+      attachments: typeof window.Attachments !== "undefined"
+        ? window.Attachments.list(item.task.attachments)
+        : (Array.isArray(item.task.attachments) ? item.task.attachments : []),
+    };
+  }
+  if (item.kind === "event" && item.customEvent) {
+    return {
+      notes: item.customEvent.notes || "",
+      attachments: typeof window.Attachments !== "undefined"
+        ? window.Attachments.list(item.customEvent.attachments)
+        : (Array.isArray(item.customEvent.attachments) ? item.customEvent.attachments : []),
+    };
+  }
+  return calendarLocalEventNote(item.id);
+}
+
+function calendarOpenEvent(item, day) {
+  const modal = $("calEventModal");
+  if (!item || !modal) return;
+  calendarActiveEvent = { item, day: day || calendarSelected };
+  calendarEventDirty = false;
+  const kindLabel =
+    item.kind === "task" ? (item.task && item.task.project) || "Task"
+    : item.kind === "canvas" ? "Canvas"
+    : item.kind === "holiday" ? "Public holiday"
+    : item.kind === "birthday" ? "Birthday"
+    : item.kind === "event" ? "Event"
+    : item.kind === "feed" ? "Calendar"
+    : "Event";
+  const when = [
+    day || calendarSelected
+      ? (day || calendarSelected).toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "long" })
+      : "",
+    item.timed ? item.time : "All day",
+  ].filter(Boolean).join(" · ");
+  $("calEventKind").textContent = kindLabel;
+  $("calEventTitle").textContent = item.title || "Untitled";
+  $("calEventMeta").textContent = when;
+  const source = calendarEventNotesFor(item);
+  calendarEventAttachments = source.attachments.slice();
+  const notesEl = $("calEventNotes");
+  if (notesEl) {
+    notesEl.value = source.notes || "";
+    notesEl.oninput = () => { calendarEventDirty = true; };
+  }
+  const attachBox = $("calEventAttachments");
+  if (attachBox && window.Attachments) {
+    window.Attachments.renderEditor(
+      attachBox,
+      calendarEventAttachments,
+      (list) => {
+        calendarEventAttachments = list;
+        calendarEventDirty = true;
+      },
+      { label: "Add image" }
+    );
+  }
+  const openTask = $("calEventOpenTask");
+  if (openTask) {
+    const taskId = item.task && item.task.id ? item.task.id : "";
+    openTask.classList.toggle("hidden", !taskId);
+    openTask.dataset.taskId = taskId;
+  }
+  calendarSetEventModal(true);
+}
+
+function calendarPersistActiveEvent() {
+  if (!calendarActiveEvent) return false;
+  const item = calendarActiveEvent.item;
+  const notesEl = $("calEventNotes");
+  const notes = notesEl ? notesEl.value : "";
+  const attachments = calendarEventAttachments.slice();
+  if (item.task) {
+    const task = tasks.find((t) => t.id === item.task.id) || item.task;
+    task.notes = notes;
+    task.attachments = attachments;
+    if (typeof queueTaskUpdate === "function") queueTaskUpdate(task, { notes, attachments });
+    if (typeof persistTasks === "function") persistTasks();
+    if (currentUser && typeof syncPendingTasks === "function") {
+      syncPendingTasks().catch((error) => console.warn("Failed to sync event notes:", error));
+    }
+  } else if (item.kind === "event" && item.customEvent) {
+    const ev = calendarCustomEvents.find((entry) => entry.id === item.customEvent.id);
+    if (ev) {
+      ev.notes = notes;
+      ev.attachments = attachments;
+      saveCalendarCustomEvents();
+    }
+    item.customEvent.notes = notes;
+    item.customEvent.attachments = attachments;
+  } else {
+    saveCalendarLocalEventNote(item.id, { notes, attachments });
+  }
+  return true;
+}
+
+function calendarCloseEventModal(save) {
+  if (save !== false && calendarEventDirty) calendarPersistActiveEvent();
+  calendarEventDirty = false;
+  calendarActiveEvent = null;
+  calendarSetEventModal(false);
+  if (currentView === "calendar") renderCalendarView();
+}
+
+function calendarSaveEventAndClose() {
+  calendarPersistActiveEvent();
+  calendarEventDirty = false;
+  calendarActiveEvent = null;
+  calendarSetEventModal(false);
+  if (currentView === "calendar") renderCalendarView();
+}
+
+/** Android "add event" intents and shared calendar invites land here. */
+window.mizusuiteAddCalendarEventFromIntent = function (payload) {
+  if (!payload) return false;
+  let date = toLocalDateKey(new Date());
+  let time = "";
+  let allDay = !!payload.allDay;
+  if (payload.start != null && payload.start !== "") {
+    const start = new Date(Number(payload.start) || payload.start);
+    if (!Number.isNaN(start.getTime())) {
+      date = toLocalDateKey(start);
+      if (!allDay) time = padCalendarNumber(start.getHours()) + ":" + padCalendarNumber(start.getMinutes());
+    }
+  }
+  if (payload.date && /^\d{4}-\d{2}-\d{2}$/.test(String(payload.date))) date = String(payload.date);
+  if (payload.time && /^\d{1,2}:\d{2}$/.test(String(payload.time))) {
+    const bits = String(payload.time).split(":");
+    time = padCalendarNumber(Number(bits[0])) + ":" + String(bits[1]).padStart(2, "0");
+  }
+  const ev = calendarCreateCustomEvent({
+    title: payload.title || payload.summary || "New event",
+    date,
+    time,
+    location: payload.location || "",
+    notes: payload.description || payload.notes || "",
+  });
+  const day = startOfCalendarDay(new Date(date + "T00:00:00"));
+  calendarSelected = day;
+  calendarMonth = startOfCalendarMonth(day);
+  if (typeof calendarOpen === "function") calendarOpen();
+  else if (typeof switchToView === "function") switchToView("calendar", { label: "Calendar" });
+  setTimeout(() => {
+    const item = calendarCustomEventItemsForDate(calendarSelected).find((entry) => entry.id === "event:" + ev.id);
+    if (item) calendarOpenEvent(item, calendarSelected);
+  }, 0);
+  return true;
+};
 
 function calendarSelectDay(day, { showMonth = true } = {}) {
   calendarSelected = startOfCalendarDay(day);
@@ -1260,7 +1608,7 @@ function calendarWire(root) {
   root.querySelectorAll("[data-cal-event]").forEach((button) => {
     button.addEventListener("click", () => {
       const entry = calendarStreamIndex.get(button.dataset.calEvent);
-      if (entry) openCalendarEvent(entry.item, entry.day);
+      if (entry) calendarOpenEvent(entry.item, entry.day);
     });
   });
 
@@ -1414,51 +1762,61 @@ function calendarWire(root) {
   }
 
   const eventModal = $("calEventModal");
-  const setEventModal = (open) => {
-    if (!eventModal) return;
-    eventModal.classList.toggle("hidden", !open);
-    eventModal.setAttribute("aria-hidden", open ? "false" : "true");
-    document.body.classList.toggle("cal-event-open", !!open);
-  };
-
-  function openCalendarEvent(item, day) {
-    if (!item || !eventModal) return;
-    const kindLabel =
-      item.kind === "task" ? (item.task && item.task.project) || "Task"
-      : item.kind === "canvas" ? "Canvas"
-      : item.kind === "holiday" ? "Public holiday"
-      : item.kind === "birthday" ? "Birthday"
-      : item.kind === "feed" ? "Calendar"
-      : "Event";
-    const when = [
-      day ? day.toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "long" }) : "",
-      item.timed ? item.time : "All day",
-    ].filter(Boolean).join(" · ");
-    const desc = calendarItemDescription(item);
-    $("calEventKind").textContent = kindLabel;
-    $("calEventTitle").textContent = item.title || "Untitled";
-    $("calEventMeta").textContent = when;
-    $("calEventDesc").textContent = desc;
-    $("calEventDesc").classList.toggle("hidden", !desc);
-    const openTask = $("calEventOpenTask");
-    const taskId = item.task && item.task.id ? item.task.id : "";
-    openTask.classList.toggle("hidden", !taskId);
-    openTask.dataset.taskId = taskId;
-    setEventModal(true);
-  }
-
-  if ($("calEventClose")) $("calEventClose").addEventListener("click", () => setEventModal(false));
-  if ($("calEventDone")) $("calEventDone").addEventListener("click", () => setEventModal(false));
+  if ($("calEventClose")) $("calEventClose").addEventListener("click", () => calendarCloseEventModal(true));
+  if ($("calEventSave")) $("calEventSave").addEventListener("click", calendarSaveEventAndClose);
   if (eventModal) {
     eventModal.addEventListener("click", (event) => {
-      if (event.target === eventModal) setEventModal(false);
+      if (event.target === eventModal) calendarCloseEventModal(true);
     });
   }
   if ($("calEventOpenTask")) {
     $("calEventOpenTask").addEventListener("click", (event) => {
       const id = event.currentTarget.dataset.taskId;
-      setEventModal(false);
+      calendarCloseEventModal(true);
       if (id && typeof openTaskEdit === "function") openTaskEdit(id);
+    });
+  }
+
+  // New event sheet (FAB -> Event, or the default-calendar insert flow).
+  const eventForm = $("calEventForm");
+  if (eventForm) {
+    eventForm.addEventListener("submit", (event) => {
+      event.preventDefault();
+      const titleInput = $("calEventTitleInput");
+      const title = (titleInput && titleInput.value.trim()) || "";
+      if (!title) {
+        if (titleInput) titleInput.focus();
+        return;
+      }
+      const dateInput = $("calEventDateInput");
+      const timeInput = $("calEventTimeInput");
+      const locInput = $("calEventLocationInput");
+      const date = (dateInput && dateInput.value) || toLocalDateKey(calendarSelected);
+      const ev = calendarCreateCustomEvent({
+        title,
+        date,
+        time: (timeInput && timeInput.value) || "",
+        location: (locInput && locInput.value.trim()) || "",
+      });
+      const parts = date.split("-").map(Number);
+      if (parts.length === 3 && !parts.some((n) => Number.isNaN(n))) {
+        calendarSelected = new Date(parts[0], parts[1] - 1, parts[2]);
+        calendarMonth = startOfCalendarMonth(calendarSelected);
+      }
+      calendarEventFormOpen = false;
+      calendarDrawerOpen = false;
+      renderCalendarView();
+      setTimeout(() => {
+        const item = calendarCustomEventItemsForDate(calendarSelected).find((entry) => entry.id === "event:" + ev.id);
+        if (item) calendarOpenEvent(item, calendarSelected);
+      }, 0);
+    });
+  }
+  const eventCancel = $("calEventCancel");
+  if (eventCancel) {
+    eventCancel.addEventListener("click", () => {
+      calendarEventFormOpen = false;
+      renderCalendarView();
     });
   }
 
@@ -1482,15 +1840,26 @@ function calendarWire(root) {
       const kind = button.dataset.calCreate;
       setCreateMenu(false);
       if (kind === "task") startTaskForSelectedDay();
-      else if (kind === "birthday") {
+      else if (kind === "event") {
+        calendarEventFormOpen = true;
+        calendarBirthdayFormOpen = false;
+        calendarDrawerOpen = false;
+        renderCalendarView();
+        setTimeout(() => {
+          const title = $("calEventTitleInput");
+          if (title) title.focus();
+        }, 60);
+      } else if (kind === "birthday") {
         // The birthday form lives in the drawer and toggling it re-renders the
         // view, so keep the drawer open across that render and focus the name.
-        calendarDrawerOpen = true;
-        const add = $("calBirthdayAddBtn");
-        if (add) add.click();
+        calendarBirthdayFormOpen = true;
+        calendarEventFormOpen = false;
+        calendarDrawerOpen = false;
+        renderCalendarView();
         setTimeout(() => {
           const name = $("calBdayName");
           if (name) name.focus();
+          if (name) name.select();
         }, 80);
       } else if (kind === "note") {
         if (typeof window.openWordEditor === "function") window.openWordEditor();
@@ -1498,16 +1867,25 @@ function calendarWire(root) {
     });
   });
 
-  // Android back closes the menu or the drawer before it leaves the calendar.
+  // Android back closes the notes page, sheets, menu and drawer before leaving.
   if (!calendarBackWrapped && typeof window.handleAndroidBack === "function") {
     const previousBack = window.handleAndroidBack;
     window.handleAndroidBack = function () {
       const shell = document.querySelector(".cal-app");
       const modal = document.getElementById("calEventModal");
       if (modal && !modal.classList.contains("hidden")) {
-        modal.classList.add("hidden");
-        modal.setAttribute("aria-hidden", "true");
-        document.body.classList.remove("cal-event-open");
+        calendarCloseEventModal(true);
+        return true;
+      }
+      if (calendarBirthdayFormOpen || calendarEventFormOpen) {
+        calendarBirthdayFormOpen = false;
+        calendarEventFormOpen = false;
+        calendarDismissPanels();
+        return true;
+      }
+      const quick = document.getElementById("quickAdd");
+      if (currentView === "calendar" && quick && !quick.classList.contains("hidden")) {
+        calendarDismissPanels();
         return true;
       }
       if (shell && shell.classList.contains("create-open")) {
@@ -1543,6 +1921,67 @@ function calendarWire(root) {
   }
 }
 
+/**
+ * A task or birthday sheet on a phone should disappear when the keyboard does
+ * (or when the person backs out of it), instead of hanging around after.
+ */
+function calendarDismissPanels() {
+  let changed = false;
+  if (calendarBirthdayFormOpen) {
+    calendarBirthdayFormOpen = false;
+    changed = true;
+  }
+  if (calendarEventFormOpen) {
+    calendarEventFormOpen = false;
+    changed = true;
+  }
+  if (typeof document !== "undefined") {
+    const quick = document.getElementById("quickAdd");
+    if (currentView === "calendar" && quick && !quick.classList.contains("hidden")) {
+      quick.classList.add("hidden");
+      const input = document.getElementById("quickAddInput");
+      if (input) input.blur();
+      changed = true;
+    }
+    const active = document.activeElement;
+    if (active && active.blur && ["INPUT", "TEXTAREA"].includes(active.tagName)) {
+      active.blur();
+    }
+  }
+  if (changed && currentView === "calendar") renderCalendarView();
+}
+
+if (typeof window !== "undefined") {
+  let calendarViewportBase = Math.max(window.innerHeight || 0, window.visualViewport ? window.visualViewport.height : 0);
+  let calendarKeyboardOpen = false;
+  const onCalendarViewport = () => {
+    const height = window.visualViewport ? window.visualViewport.height : (window.innerHeight || 0);
+    if (!height) return;
+    if (!calendarIsPhoneLayout() || currentView !== "calendar") {
+      calendarViewportBase = height;
+      calendarKeyboardOpen = false;
+      return;
+    }
+    if (!calendarKeyboardOpen) {
+      if (calendarViewportBase && height < calendarViewportBase - 120) {
+        calendarKeyboardOpen = true;
+      } else {
+        calendarViewportBase = height;
+      }
+      return;
+    }
+    if (height >= calendarViewportBase - 100) {
+      calendarKeyboardOpen = false;
+      calendarViewportBase = height;
+      calendarDismissPanels();
+    }
+  };
+  if (window.visualViewport && window.visualViewport.addEventListener) {
+    window.visualViewport.addEventListener("resize", onCalendarViewport);
+  }
+  window.addEventListener("resize", onCalendarViewport);
+}
+
 // ---------- Rail integration ----------
 
 /** Open the calendar from the app rail, leaving Mail or Word first. */
@@ -1553,12 +1992,20 @@ function calendarOpen() {
   if (typeof window.closeWordEditor === "function" && window.WordEditor && window.WordEditor.isOpen()) {
     window.closeWordEditor();
   }
+  calendarSyncEventScope();
   calendarSelected = startOfCalendarDay(calendarSelected);
   switchToView("calendar", { label: "Calendar" });
   loadCalendarAssessments({ force: true });
 }
 
 function calendarActivateRail() {
+  // The Word editor sits on top and owns the rail while it is open.
+  const app = document.getElementById("app");
+  if (app && app.classList.contains("word-open")) return;
+  if (typeof window.mizusuiteSetRailActive === "function") {
+    window.mizusuiteSetRailActive("calendar");
+    return;
+  }
   document
     .querySelectorAll("#appRail .rail-app[data-rail-app], #wordRail .rail-app[data-rail-app]")
     .forEach((button) => {
@@ -1567,15 +2014,24 @@ function calendarActivateRail() {
 }
 
 function calendarDeactivateRail() {
+  // Leaving the calendar drops its sheets so they do not come back later.
+  calendarBirthdayFormOpen = false;
+  calendarEventFormOpen = false;
+  calendarEventDirty = false;
+  calendarActiveEvent = null;
   // Mail owns the rail while it is open; only hand the icon back to Tasks on a
   // surface where the Tasks sidebar is actually visible.
   const app = document.getElementById("app");
   if (app && app.classList.contains("mail-open")) return;
+  const active = app && app.classList.contains("word-open") ? "word" : "tasks";
+  if (typeof window.mizusuiteSetRailActive === "function") {
+    window.mizusuiteSetRailActive(active);
+    return;
+  }
   document
     .querySelectorAll("#appRail .rail-app[data-rail-app], #wordRail .rail-app[data-rail-app]")
     .forEach((button) => {
-      if (button.dataset.railApp === "calendar") button.classList.remove("active");
-      if (button.dataset.railApp === "tasks") button.classList.add("active");
+      button.classList.toggle("active", button.dataset.railApp === active);
     });
 }
 

@@ -1,6 +1,8 @@
 // ============================================================
 // TASK EDIT PANEL
 // ============================================================
+let editingTaskAttachments = [];
+
 function openTaskEdit(id) {
   const t = tasks.find(x => x.id === id);
   if (!t) return;
@@ -9,6 +11,20 @@ function openTaskEdit(id) {
   // Title & description
   $("taskEditTitle").value = t.title || "";
   $("taskEditNotes").value = t.notes || "";
+
+  // Images
+  editingTaskAttachments = typeof window.Attachments !== "undefined"
+    ? window.Attachments.list(t.attachments)
+    : [];
+  const attachBox = $("taskEditAttachments");
+  if (attachBox && window.Attachments) {
+    window.Attachments.renderEditor(
+      attachBox,
+      editingTaskAttachments,
+      (list) => { editingTaskAttachments = list; },
+      { label: "Add image" }
+    );
+  }
 
   // Priority
   $("taskEditPriority").value = String(t.priority || 4);
@@ -114,6 +130,7 @@ async function saveTaskEdit() {
   t.recurrence_rule = $("taskEditRecurrence").value || null;
   t.project = $("taskEditProject").value || "Inbox";
   t.tags = $("taskEditTags").value.split(",").map(s => s.trim().replace(/^@/, "")).filter(Boolean);
+  t.attachments = editingTaskAttachments.slice();
 
   const dueVal = $("taskEditDue").value;
   if (dueVal) {
@@ -176,6 +193,7 @@ async function saveTaskEdit() {
     recurrence_rule: t.recurrence_rule,
     project: t.project,
     tags: t.tags,
+    attachments: t.attachments,
     due_at: t.due_at,
     has_time: t.has_time,
     reminder_minutes_before: t.reminder_minutes_before,
@@ -411,6 +429,16 @@ function taskRow(t) {
     chip.style.setProperty("--tag-color", getTagColor(tag));
     meta.appendChild(chip);
   });
+
+  const attachmentCount = Array.isArray(t.attachments) ? t.attachments.length : 0;
+  if (attachmentCount > 0) {
+    hasMeta = true;
+    const att = document.createElement("span");
+    att.className = "task-attachment-count";
+    att.title = attachmentCount + (attachmentCount === 1 ? " image" : " images");
+    att.innerHTML = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="3"></rect><circle cx="8.5" cy="8.5" r="1.5"></circle><polyline points="21 15 16 10 5 21"></polyline></svg><span>${attachmentCount}</span>`;
+    meta.appendChild(att);
+  }
 
   if (hasMeta) body.appendChild(meta);
 

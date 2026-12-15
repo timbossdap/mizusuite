@@ -1067,6 +1067,9 @@ function wordOpenEditor() {
   document
     .querySelectorAll("#viewNavList .nav-item.active, #sidebar .project-item.active")
     .forEach((row) => row.classList.remove("active"));
+  // Opening the editor must clear Calendar's glow from both rails, not leave
+  // it lit beside Word in the left rail.
+  if (typeof window.mizusuiteSetRailActive === "function") window.mizusuiteSetRailActive("word");
   $("wordDrawerBackdrop").classList.add("hidden");
   $("sidebar").classList.remove("open");
 
@@ -1126,6 +1129,12 @@ function wordCloseEditor() {
   $("sidebar").classList.remove("open");
   // Put the task view's own active row (and counts) back.
   if (typeof render === "function") render();
+  if (typeof window.mizusuiteSetRailActive === "function") {
+    const active = app.classList.contains("mail-open")
+      ? "mail"
+      : (typeof currentView !== "undefined" && currentView === "calendar" ? "calendar" : "tasks");
+    window.mizusuiteSetRailActive(active);
+  }
   if (wordState.wasSidebarCollapsed) {
     app.classList.add("sidebar-collapsed");
     $("menuBtn").classList.remove("hidden");

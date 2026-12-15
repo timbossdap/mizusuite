@@ -6,6 +6,16 @@
   "background_color": "#171015",
   "theme_color": "#171015",
   "orientation": "portrait",
+  "share_target": {
+    "action": "./index.html",
+    "method": "GET",
+    "enctype": "application/x-www-form-urlencoded",
+    "params": {
+      "title": "share_title",
+      "text": "share_text",
+      "url": "share_url"
+    }
+  },
   "shortcuts": [
     {
       "name": "Tasks",

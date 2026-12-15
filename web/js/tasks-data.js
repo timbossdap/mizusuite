@@ -315,6 +315,7 @@ function queueTaskDelete(id) {
 const MUTABLE_TASK_FIELDS = [
   "title", "notes", "project", "priority", "due_at", "has_time", "tags",
   "recurrence_rule", "completed", "completed_at", "reminder_minutes_before", "reminder_at",
+  "attachments",
 ];
 
 function mutableTaskPatch(task) {
@@ -685,6 +686,9 @@ function compactInsertPayload(payload) {
   if (payload.has_time) out.has_time = true;
   if (Array.isArray(payload.tags) && payload.tags.length > 0) out.tags = payload.tags;
   if (payload.recurrence_rule) out.recurrence_rule = payload.recurrence_rule;
+  if (Array.isArray(payload.attachments) && payload.attachments.length > 0) {
+    out.attachments = payload.attachments;
+  }
   if (payload.completed) out.completed = true;
   if (payload.completed_at) out.completed_at = payload.completed_at;
   // DB default is 0, so null ("no reminder") must be sent explicitly.
@@ -1317,7 +1321,7 @@ function syncPendingTasks() {
   return syncInFlight;
 }
 
-async function addTask({ title, notes, project, due_at, has_time, priority, recurrence_rule, tags: taskTags }) {
+async function addTask({ title, notes, project, due_at, has_time, priority, recurrence_rule, tags: taskTags, attachments }) {
   await ensureCurrentUser();
 
   const tempTask = {
@@ -1330,6 +1334,7 @@ async function addTask({ title, notes, project, due_at, has_time, priority, recu
     priority: priority || 4,
     recurrence_rule: recurrence_rule || null,
     tags: taskTags || [],
+    attachments: Array.isArray(attachments) ? attachments : [],
     completed: false,
     reminder_minutes_before: due_at && typeof defaultReminderMinutes === "function"
       ? defaultReminderMinutes()
@@ -1373,6 +1378,7 @@ async function toggleTask(id) {
       has_time: !!t.has_time,
       due_at: t.due_at || now,
       tags: t.tags || [],
+      attachments: t.attachments || [],
       recurrence_rule: null,
       completed: true,
       completed_at: now,

@@ -16,6 +16,17 @@ if ("serviceWorker" in navigator) {
   navigator.serviceWorker.addEventListener("controllerchange", () => {
     if (!hadController || reloadingForUpdate) return;
     reloadingForUpdate = true;
+    // Keep the tool the person was in across the update reload, otherwise a
+    // Calendar/Mail launch jumps back to Tasks right after a sync/update.
+    try {
+      let tool = "";
+      if (typeof currentView !== "undefined" && currentView === "calendar") tool = "calendar";
+      else if (typeof mailIsOpen === "function" && mailIsOpen()) tool = "mail";
+      else if (window.WordEditor && typeof window.WordEditor.isOpen === "function" && window.WordEditor.isOpen()) tool = "word";
+      if (tool) {
+        sessionStorage.setItem("mizusuite_reload_resume", JSON.stringify({ tool, at: Date.now() }));
+      }
+    } catch (_) {}
     window.location.reload();
   });
 }

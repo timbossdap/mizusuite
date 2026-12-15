@@ -9,13 +9,17 @@ import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.media.RingtoneManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Message
+import android.provider.CalendarContract
 import android.provider.Settings
+import android.util.Base64
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -36,7 +40,9 @@ import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
+import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.util.concurrent.TimeUnit
 
 class MainActivity : Activity() {
@@ -53,6 +59,9 @@ class MainActivity : Activity() {
     /** True once Google's answer has been handed to the page, so closing the
      *  window afterwards is not reported to the app as a cancellation. */
     private var authWindowAnswered = false
+
+    /** A share text/image or external calendar event waiting for the page. */
+    private var pendingAction: String? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -97,7 +106,12 @@ class MainActivity : Activity() {
                 val popup = createAuthWindow(view)
                 (resultMsg.obj as WebView.WebViewTransport).webView = popup
                 resultMsg.sendToTarget()
-                showAuthWindow(popup)
+                // A silent Google token renewal opens a window without a tap.
+                // Keep that window off-screen; only a real tap (Connect / sign
+                // in) gets the visible Google sign-in dialog, so cold starts
+                // no longer flash it.
+                if (isUserGesture) showAuthWindow(popup)
+                else attachHiddenAuthWindow(popup)
                 return true
             }
 
@@ -135,8 +149,9 @@ class MainActivity : Activity() {
         }
         webView.addJavascriptInterface(JsBridge(), "AndroidBridge")
         webView.settings.setUserAgentString(String.format("Mozilla/5.0 (Linux; Android %s) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36", Build.VERSION.RELEASE))
-        // A per-tool launcher icon (or a mizusuite:// link) opens that tool on a
-        // cold start; without one the app opens on Tasks as before.
+        // A share, external calendar event or per-tool launcher icon is picked
+        // up before the first load; the page pulls it through AndroidBridge.
+        pendingAction = extractPendingAction(intent)
         webView.loadUrl(Constants.webUrlForTool(resolveRequestedTool(intent)))
 
         // If we already have a saved session from a previous run, make sure
@@ -276,14 +291,39 @@ class MainActivity : Activity() {
         authWindow = popup
     }
 
+    /** Loads a window Google opened without a tap off-screen in a 1dp host. */
+    private fun attachHiddenAuthWindow(popup: WebView) {
+        authWindow = popup
+        val host = findViewById<ViewGroup>(R.id.authWindowHost)
+        if (host != null) {
+            (popup.parent as? ViewGroup)?.removeView(popup)
+            host.addView(
+                popup,
+                ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
+            )
+        }
+    }
+
     private fun closeAuthWindow(cancelled: Boolean) {
         if (cancelled) authWindowAnswered = false
-        val dialog = authDialog ?: return
-        authDialog = null
-        try {
-            dialog.dismiss()
-        } catch (_: Exception) {
+        val dialog = authDialog
+        if (dialog != null) {
+            authDialog = null
+            try {
+                dialog.dismiss()
+            } catch (_: Exception) {
+            }
+            // The dialog's dismiss listener releases the popup and tells the
+            // page when it was cancelled.
+            return
         }
+        val popup = authWindow
+        authWindow = null
+        if (popup != null) releaseAuthWindow(popup)
+        if (cancelled) notifyAuthWindowCancelled()
     }
 
     /** "Google sign-in" while Google is on screen, plain "Mizusuite" otherwise. */
@@ -378,8 +418,18 @@ class MainActivity : Activity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        val tool = resolveRequestedTool(intent) ?: return
         if (!::webView.isInitialized) return
+        val action = extractPendingAction(intent)
+        if (action != null) {
+            pendingAction = action
+            val actionJs = "(function(){try{return (window.mizusuiteHandlePendingAction && " +
+                "window.mizusuiteHandlePendingAction(" + JSONObject.quote(action) + ")) ? 'ok' : 'missing';" +
+                "}catch(e){return 'error';}})()"
+            webView.evaluateJavascript(actionJs) { result ->
+                if (result != null && result.contains("ok")) pendingAction = null
+            }
+        }
+        val tool = resolveRequestedTool(intent) ?: return
         // "missing" means the running page predates this feature (cached build),
         // so fall back to a fresh load with the tool in the URL. A page that
         // answers "ok" switched tools itself; "queued" is waiting for sign-in.
@@ -389,6 +439,121 @@ class MainActivity : Activity() {
             if (result != null && result.contains("missing")) {
                 webView.loadUrl(Constants.webUrlForTool(tool))
             }
+        }
+    }
+
+    /**
+     * Turns a share or calendar insert intent into the JSON payload the web
+     * app understands. Text/plain shares become a prefilled task; images are
+     * read and compressed here because a WebView cannot open content:// URIs;
+     * calendar event intents become a new calendar event.
+     */
+    private fun extractPendingAction(intent: Intent?): String? {
+        if (intent == null) return null
+        val action = intent.action ?: ""
+        val type = intent.type ?: ""
+        if (action == Intent.ACTION_SEND || action == Intent.ACTION_SEND_MULTIPLE) {
+            return extractShareAction(intent)
+        }
+        if (action == Intent.ACTION_INSERT || action == Intent.ACTION_EDIT || action == Intent.ACTION_VIEW) {
+            val looksCalendar = type.contains("calendar") || type.contains("event") ||
+                intent.hasExtra(CalendarContract.Events.TITLE) ||
+                intent.hasExtra(CalendarContract.EXTRA_EVENT_BEGIN_TIME)
+            if (looksCalendar) return extractCalendarAction(intent)
+        }
+        return null
+    }
+
+    private fun extractShareAction(intent: Intent): String? {
+        val text = intent.getStringExtra(Intent.EXTRA_TEXT) ?: ""
+        val subject = intent.getStringExtra(Intent.EXTRA_SUBJECT) ?: ""
+        val images = JSONArray()
+        val uris = mutableListOf<Uri>()
+        if (intent.action == Intent.ACTION_SEND_MULTIPLE) {
+            @Suppress("DEPRECATION")
+            val list = intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)
+            if (list != null) uris.addAll(list)
+        } else {
+            IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)?.let { uris.add(it) }
+        }
+        val clip = intent.clipData
+        if (clip != null) {
+            for (i in 0 until clip.itemCount) {
+                clip.getItemAt(i).uri?.let { uris.add(it) }
+            }
+        }
+        uris.distinct().forEach { uri ->
+            val dataUrl = readImageDataUrl(uri)
+            if (dataUrl != null) images.put(dataUrl)
+        }
+        if (text.isBlank() && subject.isBlank() && images.length() == 0) return null
+        return JSONObject()
+            .put("type", "share")
+            .put("title", subject)
+            .put("text", text)
+            .put("images", images)
+            .toString()
+    }
+
+    private fun extractCalendarAction(intent: Intent): String? {
+        val title = intent.getStringExtra(CalendarContract.Events.TITLE)
+            ?: intent.getStringExtra("title") ?: ""
+        val description = intent.getStringExtra(CalendarContract.Events.DESCRIPTION)
+            ?: intent.getStringExtra("description") ?: ""
+        val location = intent.getStringExtra(CalendarContract.Events.EVENT_LOCATION)
+            ?: intent.getStringExtra("eventLocation") ?: ""
+        val begin = intent.getLongExtra(CalendarContract.EXTRA_EVENT_BEGIN_TIME, Long.MIN_VALUE)
+        val allDay = intent.getBooleanExtra(CalendarContract.EXTRA_EVENT_ALL_DAY, false)
+        if (title.isBlank() && description.isBlank() && begin == Long.MIN_VALUE) return null
+        val payload = JSONObject()
+            .put("type", "calendar")
+            .put("title", title)
+            .put("description", description)
+            .put("location", location)
+            .put("allDay", allDay)
+        if (begin != Long.MIN_VALUE) payload.put("start", begin)
+        return payload.toString()
+    }
+
+    private fun readImageDataUrl(uri: Uri): String? {
+        return try {
+            val bytes = contentResolver.openInputStream(uri)?.use { input ->
+                val buffer = ByteArrayOutputStream()
+                val chunk = ByteArray(16 * 1024)
+                var total = 0
+                while (true) {
+                    val read = input.read(chunk)
+                    if (read <= 0) break
+                    total += read
+                    if (total > 12 * 1024 * 1024) return null
+                    buffer.write(chunk, 0, read)
+                }
+                buffer.toByteArray()
+            } ?: return null
+            val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return null
+            val maxDim = 1280
+            val scale = minOf(1f, maxDim.toFloat() / maxOf(bitmap.width, bitmap.height, 1))
+            val scaled = if (scale < 1f) {
+                Bitmap.createScaledBitmap(
+                    bitmap,
+                    (bitmap.width * scale).toInt().coerceAtLeast(1),
+                    (bitmap.height * scale).toInt().coerceAtLeast(1),
+                    true
+                )
+            } else bitmap
+            val out = ByteArrayOutputStream()
+            var quality = 82
+            scaled.compress(Bitmap.CompressFormat.JPEG, quality, out)
+            while (out.size() > 180_000 && quality > 40) {
+                out.reset()
+                quality -= 12
+                scaled.compress(Bitmap.CompressFormat.JPEG, quality, out)
+            }
+            if (scaled !== bitmap) scaled.recycle()
+            bitmap.recycle()
+            "data:image/jpeg;base64," + Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+        } catch (_: Exception) {
+            null
         }
     }
 
@@ -560,6 +725,14 @@ class MainActivity : Activity() {
         /** Returns the native copy of the session, including tokens refreshed in the background. */
         @JavascriptInterface
         fun getSession(): String = TokenStore.sessionJson(applicationContext)
+
+        /** A shared task or calendar intent waiting for the page, once. */
+        @JavascriptInterface
+        fun getPendingAction(): String {
+            val action = pendingAction ?: return ""
+            pendingAction = null
+            return action
+        }
 
         /** The offline page's "Try again": reload the real app. */
         @JavascriptInterface
