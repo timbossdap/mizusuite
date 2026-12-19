@@ -7928,7 +7928,9 @@ button.cal-canvas-row:hover { background: color-mix(in srgb, var(--cal-canvas) 1
     background: color-mix(in srgb, var(--app-card) 96%, var(--app-bg));
     border-bottom: 1px solid var(--app-border-soft);
   }
-  .cal-toolbar-left { gap: 4px; min-width: 0; }
+  /* The label has to be able to shrink below its text width, or a long day /
+     week range pushes the Day/Week/Month switch off the right edge. */
+  .cal-toolbar-left { flex: 1 1 auto; gap: 4px; min-width: 0; overflow: hidden; }
   .cal-toolbar-right { flex: 0 0 auto; }
   .cal-drawer-btn {
     display: inline-flex;
@@ -7945,6 +7947,7 @@ button.cal-canvas-row:hover { background: color-mix(in srgb, var(--cal-canvas) 1
   }
   .cal-drawer-btn:active { background: var(--app-hover); }
   .cal-month-controls {
+    flex: 1 1 auto;
     gap: 2px;
     padding: 0;
     border: none;
@@ -7952,6 +7955,7 @@ button.cal-canvas-row:hover { background: color-mix(in srgb, var(--cal-canvas) 1
     min-width: 0;
   }
   .cal-month-label {
+    flex: 1 1 auto;
     min-width: 0;
     font-size: 17px;
     text-align: left;
@@ -7959,13 +7963,15 @@ button.cal-canvas-row:hover { background: color-mix(in srgb, var(--cal-canvas) 1
     overflow: hidden;
     text-overflow: ellipsis;
   }
-  .cal-nav-btn { width: 30px; height: 30px; font-size: 18px; }
+  .cal-nav-btn { flex: 0 0 auto; width: 30px; height: 30px; font-size: 18px; }
   .cal-today-btn {
+    flex: 0 0 auto;
     font-size: 12px;
     padding: 5px 9px;
     border: 1px solid var(--app-border-soft);
     border-radius: 999px;
     color: var(--app-text-primary);
+    white-space: nowrap;
   }
   .cal-modes { border-radius: 999px; }
   .cal-mode { padding: 5px 9px; font-size: 11px; }

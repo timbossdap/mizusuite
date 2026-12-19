@@ -89,6 +89,7 @@ const mailGmailState = {
   lastSync: 0,
   gisPromise: null,
   silentPromise: null,
+  refreshTimer: null,
   // A token request that is waiting for an answer, and a token that came back
   // from Google on a URL before anything was waiting for it.
   pendingAuth: null,
@@ -409,7 +410,10 @@ function mailGmailStoreTokens(tokenResponse, accountId) {
     scope: tokenResponse.scope || previous.scope || MAIL_GMAIL_SCOPES.join(" "),
     client_id: mailGmailClientId(),
   };
-  if (id && id === mailGmailState.activeId) mailGmailState.tokens = tokens;
+  if (id && id === mailGmailState.activeId) {
+    mailGmailState.tokens = tokens;
+    mailGmailScheduleRefresh();
+  }
   const key = id ? mailGmailTokenKey(id) : null;
   if (key) {
     try {
@@ -419,6 +423,59 @@ function mailGmailStoreTokens(tokenResponse, accountId) {
     }
   }
   return tokens;
+}
+
+// Keeps an open app refreshing its token before the hour is up, so the next
+// request does not land on an expired token and force another sign-in.
+function mailGmailClearRefreshTimer() {
+  if (mailGmailState.refreshTimer) {
+    clearTimeout(mailGmailState.refreshTimer);
+    mailGmailState.refreshTimer = null;
+  }
+}
+
+function mailGmailScheduleRefresh() {
+  mailGmailClearRefreshTimer();
+  const tokens = mailGmailState.tokens;
+  const id = mailGmailState.activeId;
+  const expires = tokens ? Number(tokens.expires_at) || 0 : 0;
+  if (!id || !tokens || !tokens.access_token || !expires) return;
+  const margin = 5 * 60 * 1000;
+  const delay = Math.max(15000, Math.min(expires - Date.now() - margin, 45 * 60 * 1000));
+  const token = tokens.access_token;
+  mailGmailState.refreshTimer = setTimeout(() => {
+    mailGmailState.refreshTimer = null;
+    if (mailGmailState.activeId !== id) return;
+    if (!mailGmailState.tokens || mailGmailState.tokens.access_token !== token) return;
+    mailGmailRenewQuietly();
+  }, delay);
+}
+
+async function mailGmailRenewQuietly() {
+  const tokens = mailGmailState.tokens;
+  const meta = mailGmailState.profile || mailGmailAccountMeta();
+  if (!tokens || !tokens.access_token || !meta) return false;
+  if (Number(tokens.expires_at) > Date.now() + 2 * 60 * 1000) {
+    mailGmailScheduleRefresh();
+    return true;
+  }
+  try {
+    await mailGmailRefreshTokensFor(meta);
+    mailGmailNotify();
+    return true;
+  } catch (error) {
+    if (Number(tokens.expires_at) <= Date.now()) {
+      // The token is already spent; keep the account and offer one-tap
+      // Reconnect rather than leaving mail stuck on "Connected" with errors.
+      mailGmailPauseSession();
+    } else {
+      mailGmailState.refreshTimer = setTimeout(() => {
+        mailGmailState.refreshTimer = null;
+        mailGmailRenewQuietly();
+      }, 5 * 60 * 1000);
+    }
+    return false;
+  }
 }
 
 function mailGmailRememberAccount(account) {
@@ -458,6 +515,7 @@ function mailGmailResetMailboxState() {
 // Drops the tokens for the active mailbox but keeps the account in the list, so
 // the sidebar can offer a reconnect instead of silently forgetting it.
 function mailGmailClearActiveSession() {
+  mailGmailClearRefreshTimer();
   const key = mailGmailTokenKey(mailGmailState.activeId);
   if (key) {
     try { localStorage.removeItem(key); } catch (error) {}
@@ -468,9 +526,20 @@ function mailGmailClearActiveSession() {
   mailGmailResetMailboxState();
 }
 
+// Stops using the current token while keeping it stored, so a later silent
+// renewal can recover without another trip through Google.
+function mailGmailPauseSession() {
+  mailGmailClearRefreshTimer();
+  mailGmailState.connected = false;
+  mailGmailState.needsReconnect = !!mailGmailState.activeId;
+  mailGmailResetMailboxState();
+  mailGmailNotify();
+}
+
 // Kept for callers that only want the provider to stop using the current
 // tokens; the account list itself is managed by connect/remove.
 function mailGmailClearTokens(options = {}) {
+  mailGmailClearRefreshTimer();
   const key = mailGmailTokenKey(mailGmailState.activeId);
   if (key) {
     try { localStorage.removeItem(key); } catch (error) {}
@@ -653,7 +722,7 @@ function mailGmailDeliverAuthCancel() {
   return "ignored";
 }
 
-function mailGmailRequestToken(mode, hint) {
+function mailGmailRequestToken(mode, hint, promptOverride) {
   return mailGmailLoadGis().then(
     () =>
       new Promise((resolve, reject) => {
@@ -719,7 +788,8 @@ function mailGmailRequestToken(mode, hint) {
           // several Google accounts are signed in to the browser.
           if (hint) config.hint = hint;
           const client = window.google.accounts.oauth2.initTokenClient(config);
-          client.requestAccessToken(mode === "silent" ? { prompt: "" } : { prompt: "select_account" });
+          const prompt = mode === "silent" ? "" : promptOverride === undefined ? "select_account" : promptOverride;
+          client.requestAccessToken({ prompt });
         } catch (error) {
           done(reject, error);
         }
@@ -749,7 +819,13 @@ async function mailGmailAccessToken(forceRefresh) {
   // Name the mailbox being renewed: with several Google sessions signed in,
   // a bare silent request can hand back the browser's default account.
   const active = mailGmailState.profile || mailGmailAccountMeta();
-  const response = await mailGmailSilentToken(active && active.email ? active.email : "");
+  let response;
+  try {
+    response = await mailGmailSilentToken(active && active.email ? active.email : "");
+  } catch (error) {
+    mailGmailPauseSession();
+    throw error;
+  }
   const next = mailGmailStoreTokens(response);
   if (!next) throw new Error("Gmail session could not be saved");
   return next.access_token;
@@ -769,7 +845,10 @@ async function mailGmailAccessTokenFor(account, forceRefresh) {
   if (!forceRefresh && Number(stored.expires_at) > Date.now() + 120000) {
     return stored.access_token;
   }
-  const response = await mailGmailSilentToken(account.email || "");
+  const response = await mailGmailSilentToken(account.email || "").catch((error) => {
+    if (account.id === mailGmailState.activeId) mailGmailPauseSession();
+    throw error;
+  });
   const next = mailGmailStoreTokens(response, account.id);
   if (!next) throw new Error("Gmail session could not be saved");
   return next.access_token;
@@ -1912,7 +1991,26 @@ async function mailGmailConnect(hint) {
   // the token it finds is a Gmail one.
   mailGmailMarkPendingConnect(true);
   try {
-    const response = await mailGmailRequestToken("select_account", wanted);
+    let response;
+    if (wanted) {
+      // Reconnecting a mailbox that already granted access: ask Google without
+      // the account chooser first so a known account can be reused silently.
+      try {
+        response = await mailGmailRequestToken("select_account", wanted, "");
+      } catch (error) {
+        const code = String((error && error.code) || "");
+        const retry =
+          code === "interaction_required" ||
+          code === "login_required" ||
+          code === "popup_closed" ||
+          code === "popup_failed_to_open";
+        if (!retry) throw error;
+        mailGmailMarkPendingConnect(true);
+        response = await mailGmailRequestToken("select_account", wanted);
+      }
+    } else {
+      response = await mailGmailRequestToken("select_account", wanted);
+    }
     const meta = await mailGmailAdoptToken(response, wanted);
     return { started: true, account: meta };
   } catch (error) {
@@ -1953,6 +2051,7 @@ function mailGmailHydrateLocal() {
   }
   mailGmailState.tokens = tokens;
   mailGmailState.connected = true;
+  mailGmailScheduleRefresh();
   return true;
 }
 
@@ -2008,6 +2107,7 @@ async function mailGmailSwitchAccount(accountId) {
   if (meta.id === mailGmailState.activeId && mailGmailState.connected) return { started: true };
   mailGmailWriteIndex(mailGmailState.accounts, meta.id);
   mailGmailState.session += 1;
+  mailGmailClearRefreshTimer();
   mailGmailResetMailboxState();
   mailGmailState.profile = meta;
   mailGmailState.tokens = mailGmailLoadStoredTokens(meta.id);
@@ -2022,6 +2122,7 @@ async function mailGmailSwitchAccount(accountId) {
     }
     mailGmailState.connected = true;
     mailGmailState.needsReconnect = false;
+    mailGmailScheduleRefresh();
     await mailGmailLoadLabels(true);
     mailGmailNotify();
     return { started: true, account: meta };
@@ -2073,6 +2174,7 @@ function mailGmailDisconnect(accountId) {
     : wasActive
       ? remaining[0].id
       : mailGmailState.activeId;
+  if (wasActive) mailGmailClearRefreshTimer();
   mailGmailWriteIndex(remaining, nextActive);
   if (!nextActive) {
     mailGmailState.session += 1;
@@ -2101,6 +2203,16 @@ function mailGmailDisconnect(accountId) {
 // leave the connect button permanently disabled.
 window.addEventListener("pageshow", () => {
   mailGmailState.connecting = false;
+});
+
+// A phone can suspend timers while the app is in the background; catch up on
+// an expiring token as soon as the app is visible again.
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState !== "visible") return;
+  if (!mailGmailState.tokens || !mailGmailState.activeId) return;
+  const expires = Number(mailGmailState.tokens.expires_at) || 0;
+  if (expires && expires - Date.now() < 5 * 60 * 1000) mailGmailRenewQuietly();
+  else if (!mailGmailState.refreshTimer) mailGmailScheduleRefresh();
 });
 
 window.MailGmail = {

@@ -1421,9 +1421,29 @@ function mailGmailConnectFlow() {
     mailOpenGmailSetup();
     return;
   }
+  const activeEmail = mailGmailActiveEmail();
+  if (activeEmail && window.MailGmail.needsReconnect && window.MailGmail.needsReconnect()) {
+    // Reconnecting a mailbox this device already knows: skip the account dialog
+    // and let Google reuse the existing grant for that address.
+    window.MailGmail.connect(activeEmail).then((result) => {
+      if (result && result.started) {
+        mailHandleGmailConnect(result);
+        return;
+      }
+      if (result && result.blocked) {
+        mailHandleGmailConnect(result);
+        return;
+      }
+      if (result && result.error && typeof showSyncToast === "function") {
+        showSyncToast(result.error, "warning");
+      }
+      mailOpenGmailAccountDialog(activeEmail);
+    });
+    return;
+  }
   // Ask first: Google would otherwise use the browser's default Google
   // session, which is a dead end when that session is a blocked school account.
-  mailOpenGmailAccountDialog(mailGmailActiveEmail());
+  mailOpenGmailAccountDialog(activeEmail);
 }
 
 function mailOpenGmailAccountDialog(prefill, note) {
