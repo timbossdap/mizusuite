@@ -12,7 +12,11 @@ const CalendarManager = {
   },
 
   setTimetableEnabled(enabled) {
-    localStorage.setItem(this.TIMETABLE_KEY, enabled ? "true" : "false");
+    const value = enabled ? "true" : "false";
+    localStorage.setItem(this.TIMETABLE_KEY, value);
+    if (window.CloudSync && typeof window.CloudSync.put === "function") {
+      window.CloudSync.put("calendar_timetable", "default", value);
+    }
     render();
   },
 
@@ -45,6 +49,9 @@ const CalendarManager = {
 
   saveOutlookConfig(cfg) {
     localStorage.setItem(this.OUTLOOK_KEY, JSON.stringify(cfg));
+    if (window.CloudSync && typeof window.CloudSync.put === "function") {
+      window.CloudSync.put("calendar_outlook_config", "default", cfg);
+    }
     this.updateOutlookUI();
   },
 
@@ -85,6 +92,9 @@ const CalendarManager = {
   disconnectOutlook() {
     localStorage.removeItem(this.OUTLOOK_KEY);
     localStorage.removeItem(this.OUTLOOK_CACHE_KEY);
+    if (window.CloudSync && typeof window.CloudSync.remove === "function") {
+      window.CloudSync.remove("calendar_outlook_config", "default");
+    }
     this.updateOutlookUI();
     render();
   },
@@ -185,6 +195,9 @@ const CalendarManager = {
 
   saveFeeds(feeds) {
     localStorage.setItem(this.FEEDS_KEY, JSON.stringify(feeds));
+    if (window.CloudSync && typeof window.CloudSync.put === "function") {
+      window.CloudSync.put("calendar_feeds", "default", feeds);
+    }
     render();
   },
 

@@ -2,10 +2,15 @@
 // MAIL — Gmail provider (real Gmail / Google Workspace mail)
 // ============================================================
 // A static app cannot speak IMAP, so this talks to the Gmail REST API over
-// HTTPS using Google Identity Services' token model. The Google OAuth client
-// is a public web client: no client secret is stored here, and tokens are kept
-// per signed-in Mizusuite account in localStorage. Google access tokens last
-// about an hour; GIS renews them silently while the Google session is alive.
+// HTTPS using Google Identity Services. The Google OAuth client is a public
+// web client: no client secret is stored here, and tokens are kept per
+// signed-in Mizusuite account in localStorage. When the optional gmail-oauth
+// Edge Function is deployed, connect uses the authorization-code flow with
+// offline access and renews the hour-long access token over HTTPS using the
+// stored refresh token — no popup and no focus stealing. Without the function
+// (or for older token-only sessions), connect still works in a popup but an
+// expired token needs a one-click Reconnect; background renewal never opens a
+// Google window.
 const MAIL_GMAIL_API = "https://gmail.googleapis.com/gmail/v1/users/me";
 const MAIL_GMAIL_USERINFO = "https://www.googleapis.com/oauth2/v3/userinfo";
 const MAIL_GMAIL_SCOPES = [
@@ -88,7 +93,6 @@ const mailGmailState = {
   errors: {},
   lastSync: 0,
   gisPromise: null,
-  silentPromise: null,
   refreshTimer: null,
   // A token request that is waiting for an answer, and a token that came back
   // from Google on a URL before anything was waiting for it.
@@ -120,6 +124,95 @@ function mailGmailClientId() {
     return GOOGLE_CLIENT_ID.trim();
   }
   return "";
+}
+
+let mailGmailBackendCheck = null;
+let mailGmailBackendReady = null;
+
+// Exchanges and refreshes Google tokens through the optional gmail-oauth Edge
+// Function. The function keeps the OAuth client secret off the page and
+// validates the signed-in Mizusuite user's JWT before touching Google.
+async function mailGmailBackendCall(body) {
+  if (typeof SUPABASE_URL !== "string" || !SUPABASE_URL) throw new Error("Supabase is not configured.");
+  if (typeof SUPABASE_ANON_KEY !== "string" || !SUPABASE_ANON_KEY) throw new Error("Supabase is not configured.");
+  if (typeof sb === "undefined" || !sb || !sb.auth) throw new Error("Supabase is not ready.");
+  const sessionResult = await sb.auth.getSession();
+  const session = sessionResult && sessionResult.data && sessionResult.data.session;
+  const accessToken = session && session.access_token;
+  if (!accessToken) throw new Error("Sign in to Mizusuite before using Gmail.");
+  const response = await fetch(SUPABASE_URL.replace(/\/$/, "") + "/functions/v1/gmail-oauth", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      apikey: SUPABASE_ANON_KEY,
+      Authorization: "Bearer " + accessToken,
+    },
+    body: JSON.stringify(body || {}),
+  });
+  const text = await response.text().catch(() => "");
+  let data = null;
+  if (text) {
+    try {
+      data = JSON.parse(text);
+    } catch (error) {
+      data = null;
+    }
+  }
+  if (!response.ok) {
+    const error = new Error(
+      (data && (data.error_description || data.error)) ||
+      "Google sign-in helper returned " + response.status
+    );
+    error.code = (data && data.error) || "";
+    error.status = response.status;
+    throw error;
+  }
+  return data || {};
+}
+
+async function mailGmailBackendAvailable(force) {
+  if (!force && mailGmailBackendCheck) return mailGmailBackendCheck;
+  const promise = (async () => {
+    try {
+      const result = await mailGmailBackendCall({ action: "status" });
+      const ready = !!(result && result.configured);
+      mailGmailBackendReady = ready;
+      return ready;
+    } catch (error) {
+      // A missing deployment stays off for this page; a transient network or
+      // auth error can be retried on the next connect.
+      if (!error || error.status !== 404) {
+        mailGmailBackendCheck = null;
+        mailGmailBackendReady = null;
+      } else {
+        mailGmailBackendReady = false;
+      }
+      return false;
+    }
+  })();
+  mailGmailBackendCheck = promise;
+  return promise;
+}
+
+async function mailGmailExchangeCode(code) {
+  const result = await mailGmailBackendCall({
+    action: "exchange",
+    code,
+    redirect_uri: mailGmailOrigin(),
+    client_id: mailGmailClientId(),
+  });
+  if (!result || !result.access_token) throw new Error("Google did not return an access token.");
+  return result;
+}
+
+async function mailGmailRefreshViaBackend(refreshToken) {
+  const result = await mailGmailBackendCall({
+    action: "refresh",
+    refresh_token: refreshToken,
+    client_id: mailGmailClientId(),
+  });
+  if (!result || !result.access_token) throw new Error("Google did not return a new access token.");
+  return result;
 }
 
 function mailGmailSetClientId(clientId) {
@@ -410,6 +503,8 @@ function mailGmailStoreTokens(tokenResponse, accountId) {
     scope: tokenResponse.scope || previous.scope || MAIL_GMAIL_SCOPES.join(" "),
     client_id: mailGmailClientId(),
   };
+  const refreshToken = tokenResponse.refresh_token || previous.refresh_token || "";
+  if (refreshToken) tokens.refresh_token = refreshToken;
   if (id && id === mailGmailState.activeId) {
     mailGmailState.tokens = tokens;
     mailGmailScheduleRefresh();
@@ -426,7 +521,9 @@ function mailGmailStoreTokens(tokenResponse, accountId) {
 }
 
 // Keeps an open app refreshing its token before the hour is up, so the next
-// request does not land on an expired token and force another sign-in.
+// request does not land on an expired token. Only accounts with a refresh
+// token are scheduled: a legacy token-only session must never wake up and
+// open a Google popup in the background.
 function mailGmailClearRefreshTimer() {
   if (mailGmailState.refreshTimer) {
     clearTimeout(mailGmailState.refreshTimer);
@@ -439,7 +536,7 @@ function mailGmailScheduleRefresh() {
   const tokens = mailGmailState.tokens;
   const id = mailGmailState.activeId;
   const expires = tokens ? Number(tokens.expires_at) || 0 : 0;
-  if (!id || !tokens || !tokens.access_token || !expires) return;
+  if (!id || !tokens || !tokens.access_token || !tokens.refresh_token || !expires) return;
   const margin = 5 * 60 * 1000;
   const delay = Math.max(15000, Math.min(expires - Date.now() - margin, 45 * 60 * 1000));
   const token = tokens.access_token;
@@ -454,7 +551,7 @@ function mailGmailScheduleRefresh() {
 async function mailGmailRenewQuietly() {
   const tokens = mailGmailState.tokens;
   const meta = mailGmailState.profile || mailGmailAccountMeta();
-  if (!tokens || !tokens.access_token || !meta) return false;
+  if (!tokens || !tokens.access_token || !tokens.refresh_token || !meta) return false;
   if (Number(tokens.expires_at) > Date.now() + 2 * 60 * 1000) {
     mailGmailScheduleRefresh();
     return true;
@@ -464,6 +561,11 @@ async function mailGmailRenewQuietly() {
     mailGmailNotify();
     return true;
   } catch (error) {
+    const code = String((error && error.code) || "");
+    if (code === "invalid_grant" || code === "invalid_client" || code === "unauthorized_client") {
+      mailGmailPauseSession();
+      return false;
+    }
     if (Number(tokens.expires_at) <= Date.now()) {
       // The token is already spent; keep the account and offer one-tap
       // Reconnect rather than leaving mail stuck on "Connected" with errors.
@@ -508,7 +610,6 @@ function mailGmailResetMailboxState() {
   mailGmailState.errors = {};
   mailGmailState.labelsLoaded = false;
   mailGmailState.labelsLoading = null;
-  mailGmailState.silentPromise = null;
   mailGmailState.lastSync = 0;
 }
 
@@ -552,12 +653,18 @@ function mailGmailClearTokens(options = {}) {
   mailGmailResetMailboxState();
 }
 
+// Keeps a refresh token on a failed session so the next open can renew over
+// HTTPS; a legacy token-only session has nothing worth keeping.
+function mailGmailFailActiveSession() {
+  if (mailGmailState.tokens && mailGmailState.tokens.refresh_token) {
+    mailGmailPauseSession();
+  } else {
+    mailGmailClearActiveSession();
+  }
+}
+
 function mailGmailExpireSession(message) {
-  mailGmailClearTokens();
-  // Keep the account listed and surface the reconnect card instead of leaving
-  // the UI in a permanent "Connecting" state.
-  mailGmailState.needsReconnect = !!mailGmailState.activeId;
-  mailGmailNotify();
+  mailGmailFailActiveSession();
   if (typeof showSyncToast === "function") {
     showSyncToast(message || "Gmail session expired — reconnect it from Mail", "warning");
   }
@@ -679,16 +786,18 @@ function mailGmailParseAuthReturn(raw) {
     return null;
   }
   const accessToken = values.get("access_token") || "";
+  const code = values.get("code") || "";
   const error = values.get("error") || "";
-  if (!accessToken && !error) return null;
+  if (!accessToken && !code && !error) return null;
   const scope = values.get("scope") || "";
   // A Supabase sign-in returns a refresh token and no Gmail scope; a Gmail
-  // token is the opposite. An error has no scope to check, so it only counts
-  // while this device says a Gmail connect is in flight.
+  // token or authorization code is the opposite. An error has no scope to
+  // check, so it only counts while this device says a Gmail connect is in flight.
   const gmailScoped = /gmail/i.test(scope) && !values.get("refresh_token");
   if (!gmailScoped && !(error && mailGmailPendingConnect())) return null;
   return {
     access_token: accessToken,
+    code: gmailScoped ? code : "",
     scope,
     expires_in: Number(values.get("expires_in")) || 3600,
     error,
@@ -720,6 +829,88 @@ function mailGmailDeliverAuthCancel() {
     return "resolved";
   }
   return "ignored";
+}
+
+function mailGmailRequestCode(hint, promptOverride) {
+  return mailGmailLoadGis().then(
+    () =>
+      new Promise((resolve, reject) => {
+        if (!mailGmailGisReady() || typeof window.google.accounts.oauth2.initCodeClient !== "function") {
+          reject(new Error("Google sign-in is unavailable in this browser."));
+          return;
+        }
+        let settled = false;
+        const done = (fn, value) => {
+          if (settled) return;
+          settled = true;
+          mailGmailState.pendingAuth = null;
+          fn(value);
+        };
+        const fail = (code, description) => {
+          const error = new Error(mailGmailOAuthMessage(code, description));
+          error.code = String(code || "").toLowerCase();
+          done(reject, error);
+        };
+        const finishWithCode = (code) => {
+          mailGmailExchangeCode(code).then(
+            (tokens) => done(resolve, tokens),
+            (error) => done(reject, error)
+          );
+        };
+        mailGmailState.pendingAuth = {
+          resolve: (payload) => {
+            if (!payload) {
+              fail("popup_closed", "");
+              return;
+            }
+            if (payload.error) {
+              fail(payload.error, payload.error_description);
+              return;
+            }
+            if (payload.code) {
+              finishWithCode(payload.code);
+              return;
+            }
+            if (payload.access_token) {
+              done(resolve, payload);
+              return;
+            }
+            done(reject, new Error("Google did not return an authorization code."));
+          },
+          fail,
+        };
+        try {
+          const config = {
+            client_id: mailGmailClientId(),
+            scope: MAIL_GMAIL_SCOPES.join(" "),
+            ux_mode: "popup",
+            callback: (response) => {
+              if (response && response.error) {
+                fail(response.error, response.error_description);
+                return;
+              }
+              if (!response || !response.code) {
+                done(reject, new Error("Google did not return an authorization code."));
+                return;
+              }
+              finishWithCode(response.code);
+            },
+            error_callback: (error) => {
+              fail(error && error.type, error && error.message);
+            },
+          };
+          if (hint) config.login_hint = hint;
+          else config.select_account = true;
+          const client = window.google.accounts.oauth2.initCodeClient(config);
+          const prompt = promptOverride === undefined
+            ? (hint ? "consent" : "select_account consent")
+            : promptOverride;
+          client.requestCode({ prompt, access_type: "offline" });
+        } catch (error) {
+          done(reject, error);
+        }
+      })
+  );
 }
 
 function mailGmailRequestToken(mode, hint, promptOverride) {
@@ -797,36 +988,23 @@ function mailGmailRequestToken(mode, hint, promptOverride) {
   );
 }
 
-function mailGmailSilentToken(hint) {
-  if (!hint && mailGmailState.silentPromise) return mailGmailState.silentPromise;
-  const promise = mailGmailRequestToken("silent", hint);
-  if (!hint) {
-    mailGmailState.silentPromise = promise;
-    const clear = () => {
-      if (mailGmailState.silentPromise === promise) mailGmailState.silentPromise = null;
-    };
-    promise.then(clear, clear);
-  }
-  return promise;
-}
-
 async function mailGmailAccessToken(forceRefresh) {
   const tokens = mailGmailState.tokens;
   if (!tokens || !tokens.access_token) throw new Error("Gmail is not connected");
   if (!forceRefresh && Number(tokens.expires_at) > Date.now() + 120000) {
     return tokens.access_token;
   }
-  // Name the mailbox being renewed: with several Google sessions signed in,
-  // a bare silent request can hand back the browser's default account.
+  // Renew through the stored refresh token over HTTPS. Never fall back to
+  // Google Identity Services here: it opens a window, and a background API
+  // call must not steal focus or switch the person's workspace.
   const active = mailGmailState.profile || mailGmailAccountMeta();
-  let response;
+  let next;
   try {
-    response = await mailGmailSilentToken(active && active.email ? active.email : "");
+    next = await mailGmailRefreshTokensFor(active);
   } catch (error) {
-    mailGmailPauseSession();
+    mailGmailFailActiveSession();
     throw error;
   }
-  const next = mailGmailStoreTokens(response);
   if (!next) throw new Error("Gmail session could not be saved");
   return next.access_token;
 }
@@ -845,11 +1023,13 @@ async function mailGmailAccessTokenFor(account, forceRefresh) {
   if (!forceRefresh && Number(stored.expires_at) > Date.now() + 120000) {
     return stored.access_token;
   }
-  const response = await mailGmailSilentToken(account.email || "").catch((error) => {
-    if (account.id === mailGmailState.activeId) mailGmailPauseSession();
+  let next;
+  try {
+    next = await mailGmailRefreshTokensFor(account);
+  } catch (error) {
+    if (account.id === mailGmailState.activeId) mailGmailFailActiveSession();
     throw error;
-  });
-  const next = mailGmailStoreTokens(response, account.id);
+  }
   if (!next) throw new Error("Gmail session could not be saved");
   return next.access_token;
 }
@@ -1901,7 +2081,17 @@ async function mailGmailDeleteDraft(id) {
 
 // ---------- Connect / accounts ----------
 async function mailGmailRefreshTokensFor(meta) {
-  const response = await mailGmailSilentToken(meta.email || "");
+  const stored = meta && meta.id
+    ? (meta.id === mailGmailState.activeId && mailGmailState.tokens
+        ? mailGmailState.tokens
+        : mailGmailLoadStoredTokens(meta.id))
+    : null;
+  if (!stored || !stored.refresh_token || !(await mailGmailBackendAvailable())) {
+    const error = new Error("Gmail could not renew this session — reconnect it from Mail");
+    error.code = "reconnect_required";
+    throw error;
+  }
+  const response = await mailGmailRefreshViaBackend(stored.refresh_token);
   if (meta.email) {
     const profile = await mailGmailFetchProfile(response.access_token);
     if (profile.email && profile.email.toLowerCase() !== meta.email.toLowerCase()) {
@@ -1962,7 +2152,8 @@ async function mailGmailConsumePendingReturn() {
     return null;
   }
   try {
-    const meta = await mailGmailAdoptToken(payload, "");
+    const response = payload.code ? await mailGmailExchangeCode(payload.code) : payload;
+    const meta = await mailGmailAdoptToken(response, "");
     if (typeof mailIsOpen === "function" && mailIsOpen() && typeof mailRenderAll === "function") {
       mailRenderAll();
     }
@@ -1992,7 +2183,17 @@ async function mailGmailConnect(hint) {
   mailGmailMarkPendingConnect(true);
   try {
     let response;
-    if (wanted) {
+    // Use the cached probe when prewarm finished before the click, so the
+    // popup opens inside the user gesture without waiting on a network round
+    // trip (Android only shows its sign-in dialog for a gesture-opened window).
+    let useBackend = mailGmailBackendReady;
+    if (useBackend === null) useBackend = await mailGmailBackendAvailable();
+    if (useBackend) {
+      // The authorization-code flow asks Google for offline access once. The
+      // returned refresh token then renews the mailbox over HTTPS with no
+      // popup window ever again.
+      response = await mailGmailRequestCode(wanted);
+    } else if (wanted) {
       // Reconnecting a mailbox that already granted access: ask Google without
       // the account chooser first so a known account can be reused silently.
       try {
@@ -2088,7 +2289,7 @@ async function mailGmailRestore() {
     return true;
   } catch (error) {
     const message = mailGmailErrorText(error);
-    mailGmailClearActiveSession();
+    mailGmailFailActiveSession();
     mailGmailState.errors.labels = message;
     mailGmailNotify();
     if (typeof showSyncToast === "function") {
@@ -2128,7 +2329,7 @@ async function mailGmailSwitchAccount(accountId) {
     return { started: true, account: meta };
   } catch (error) {
     const message = mailGmailErrorText(error);
-    mailGmailClearActiveSession();
+    mailGmailFailActiveSession();
     mailGmailState.errors.labels = message;
     mailGmailNotify();
     return { error: message, account: meta };
@@ -2146,6 +2347,12 @@ async function mailGmailOnSignedIn() {
     return;
   }
   mailGmailHydrateLocal();
+  if (mailGmailState.accounts.length) {
+    // Let the auth callback release its lock before reading the session.
+    setTimeout(() => {
+      mailGmailBackendAvailable().catch(() => {});
+    }, 0);
+  }
   if (typeof mailUpdateRailBadge === "function") mailUpdateRailBadge();
   if (typeof mailIsOpen === "function" && mailIsOpen() && typeof mailRenderAll === "function") {
     mailRenderAll();
@@ -2158,7 +2365,9 @@ function mailGmailDisconnect(accountId) {
   if (!id) return;
   const wasActive = id === mailGmailState.activeId;
   const tokens = mailGmailLoadStoredTokens(id) || (wasActive ? mailGmailState.tokens : null);
-  const token = tokens && tokens.access_token;
+  // Revoking the refresh token drops the whole Google grant even if the
+  // short-lived access token has already expired.
+  const token = tokens && (tokens.refresh_token || tokens.access_token);
   if (token && mailGmailGisReady() && typeof window.google.accounts.oauth2.revoke === "function") {
     try {
       window.google.accounts.oauth2.revoke(token, () => {});
@@ -2209,7 +2418,7 @@ window.addEventListener("pageshow", () => {
 // an expiring token as soon as the app is visible again.
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState !== "visible") return;
-  if (!mailGmailState.tokens || !mailGmailState.activeId) return;
+  if (!mailGmailState.tokens || !mailGmailState.tokens.refresh_token || !mailGmailState.activeId) return;
   const expires = Number(mailGmailState.tokens.expires_at) || 0;
   if (expires && expires - Date.now() < 5 * 60 * 1000) mailGmailRenewQuietly();
   else if (!mailGmailState.refreshTimer) mailGmailScheduleRefresh();
@@ -2244,6 +2453,7 @@ window.MailGmail = {
   restore: mailGmailRestore,
   clientId: mailGmailClientId,
   setClientId: mailGmailSetClientId,
+  prewarm: () => mailGmailBackendAvailable().catch(() => {}),
   origin: mailGmailOrigin,
   needsSetup: () => !mailGmailIsClientId(mailGmailClientId()),
   foldersLoaded: () => mailGmailState.labelsLoaded,
@@ -2306,7 +2516,14 @@ window.mizusuiteGmailAuthCancel = () => {
   mailGmailState.pendingReturn = payload;
   mailGmailMarkPendingConnect(false);
   try {
-    history.replaceState(null, "", window.location.pathname + window.location.search);
+    const url = new URL(window.location.href);
+    url.hash = "";
+    [
+      "code", "scope", "authuser", "prompt", "hd", "state",
+      "error", "error_description", "error_uri",
+      "access_token", "token_type", "expires_in", "refresh_token",
+    ].forEach((key) => url.searchParams.delete(key));
+    history.replaceState(null, "", url.pathname + url.search);
   } catch (error) {
     // A failure here only leaves the token in the address bar; it is spent.
   }

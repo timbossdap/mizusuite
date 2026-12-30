@@ -210,6 +210,9 @@ function wordSavePrefs() {
   try {
     localStorage.setItem(WORD_PREFS_KEY, JSON.stringify(wordState.prefs));
   } catch (e) {}
+  if (window.CloudSync && typeof window.CloudSync.put === "function") {
+    window.CloudSync.put("word_prefs", "default", wordState.prefs);
+  }
   if (wordState.open && wordState.doc) wordScheduleFolderSave();
 }
 
@@ -352,6 +355,11 @@ function wordLoadDocs() {
 function wordPersistDocs() {
   try {
     localStorage.setItem(WORD_DOCS_KEY, JSON.stringify(wordState.docs));
+    if (window.CloudSync && typeof window.CloudSync.syncCollection === "function") {
+      window.CloudSync.syncCollection("word_docs", wordState.docs, {
+        updatedAt: (doc) => (doc && doc.updatedAt) || 0,
+      });
+    }
     return true;
   } catch (e) {
     wordSetSaveState("Not saved", true);
@@ -434,6 +442,9 @@ function wordDeleteDoc(id) {
     confirmText: "Delete",
     danger: true,
     onConfirm: () => {
+      if (window.CloudSync && typeof window.CloudSync.remove === "function") {
+        window.CloudSync.remove("word_docs", id);
+      }
       wordState.docs = wordState.docs.filter((entry) => entry.id !== id);
       if (!wordState.docs.length) wordState.docs.push(wordBlankDoc());
       wordPersistDocs();

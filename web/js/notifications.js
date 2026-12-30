@@ -49,9 +49,13 @@ function notificationsEnabled() {
 }
 
 function setNotificationsEnabled(enabled) {
+  const value = enabled ? "true" : "false";
   try {
-    localStorage.setItem(NOTIFICATIONS_ENABLED_KEY, enabled ? "true" : "false");
+    localStorage.setItem(NOTIFICATIONS_ENABLED_KEY, value);
   } catch (_) {}
+  if (window.CloudSync && typeof window.CloudSync.put === "function") {
+    window.CloudSync.put("notifications_enabled", "default", value);
+  }
 
   if (isNativeAndroid() && typeof window.AndroidBridge.setNotificationsEnabled === "function") {
     try { window.AndroidBridge.setNotificationsEnabled(!!enabled); } catch (_) {}
@@ -77,6 +81,9 @@ function setDefaultReminderMinutes(minutes) {
   const parsed = parseInt(minutes, 10);
   const value = Number.isFinite(parsed) ? parsed : 0;
   try { localStorage.setItem(DEFAULT_REMINDER_KEY, String(value)); } catch (_) {}
+  if (window.CloudSync && typeof window.CloudSync.put === "function") {
+    window.CloudSync.put("default_reminder", "default", String(value));
+  }
 }
 
 function bypassSilentEnabled() {

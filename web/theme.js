@@ -115,6 +115,9 @@ const ThemeManager = {
 
   savePrefs(prefs) {
     localStorage.setItem(this.STORAGE_KEY, JSON.stringify(prefs));
+    if (typeof window !== "undefined" && window.CloudSync && typeof window.CloudSync.put === "function") {
+      window.CloudSync.put("theme", "default", prefs);
+    }
   },
 
   resolvedMode(mode) {

@@ -501,6 +501,13 @@ function mailPersist() {
       mailState.key,
       JSON.stringify({ version: 1, messages: mailState.messages })
     );
+    if (window.CloudSync && typeof window.CloudSync.syncCollection === "function") {
+      // The generated sample messages stay per-browser; real local mail syncs.
+      const synced = mailState.messages.filter((message) => message && !/^seed-/.test(String(message.id || "")));
+      window.CloudSync.syncCollection("mail_messages", synced, {
+        id: (message) => (message && message.id) || "",
+      });
+    }
     return true;
   } catch (error) {
     console.warn("Mailbox could not be saved:", error);
@@ -536,6 +543,9 @@ function mailSetSortMode(mode) {
     localStorage.setItem(mailSortStoreKey(), mode);
   } catch (error) {
     // Private modes can refuse storage; sorting still applies this session.
+  }
+  if (window.CloudSync && typeof window.CloudSync.put === "function") {
+    window.CloudSync.put("mail_sort", "default", mode);
   }
   return mode;
 }

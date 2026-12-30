@@ -71,13 +71,21 @@ document.addEventListener("click", (e) => {
 $("displayShowCalendar").checked = showCalendarEvents;
 $("displayShowCalendar").addEventListener("change", (e) => {
   showCalendarEvents = e.target.checked;
-  localStorage.setItem("tasks_show_calendar", showCalendarEvents ? "true" : "false");
+  const value = showCalendarEvents ? "true" : "false";
+  localStorage.setItem("tasks_show_calendar", value);
+  if (window.CloudSync && typeof window.CloudSync.put === "function") {
+    window.CloudSync.put("show_calendar", "default", value);
+  }
   render();
 });
 
 function setShowCompletedTasks(value) {
   showCompletedTasks = value;
-  localStorage.setItem("tasks_show_completed", value ? "true" : "false");
+  const stored = value ? "true" : "false";
+  localStorage.setItem("tasks_show_completed", stored);
+  if (window.CloudSync && typeof window.CloudSync.put === "function") {
+    window.CloudSync.put("show_completed", "default", stored);
+  }
   $("displayShowCompleted").checked = value;
   render();
 }

@@ -121,7 +121,7 @@ Then, if you want an app icon: open the site in Chrome → ⋮ → **Add to Home
 
 <br>
 
-Run `supabase/migration_v4.sql` in the SQL Editor. It safely adds any columns missing from v2/v3 plus `reminder_at` (used by custom reminders). Fresh setups can skip this — `schema.sql` already includes everything.
+Run `supabase/migration_v4.sql` in the SQL Editor. It safely adds any columns missing from v2/v3 plus `reminder_at` (used by custom reminders). Then run `supabase/migration_v8_cloud_items.sql` so Word documents, calendar events/notes/birthdays, local mail, projects/labels and preferences sync across devices. Fresh setups can skip both — `schema.sql` already includes everything.
 
 </details>
 
@@ -186,6 +186,19 @@ Mizukanvas is a separate CLI + Firefox extension that captures Canvas assignment
 
 The code is shown once and expires after five minutes. Mizukanvas gets its own session, so your browser stays signed in. Choose where Canvas captures are filed under **Settings → Devices → Canvas project** (or leave it empty for one project per Canvas course).
 
+### 5. Optional: Gmail background renewal
+
+Gmail connects through Google Cloud Console setup described in **Mail → Setup**. By default it uses Google Identity Services' token model, whose hour-long token needs a **Reconnect** click when it expires.
+
+To renew Gmail silently in the background without ever opening a Google window, deploy the optional `gmail-oauth` Edge Function and store the OAuth client secret in Supabase secrets — never in `web/`:
+
+```bash
+supabase secrets set GOOGLE_OAUTH_CLIENT_SECRET=YOUR_CLIENT_SECRET
+supabase functions deploy gmail-oauth
+```
+
+You can also set the secret in **Supabase Dashboard → Edge Functions → Secrets** (name `GOOGLE_OAUTH_CLIENT_SECRET`) and deploy the function from the dashboard. After one connect, the mailbox keeps a refresh token and renews its access token over HTTPS. See `supabase/functions/gmail-oauth/README.md` for details.
+
 ---
 
 ## 🔔 How reminders work
@@ -220,9 +233,9 @@ mizusuite/
 ├── web/            # The whole app: HTML/CSS/vanilla JS, PWA, service worker, Word, Mail
 │   ├── index.html  # App shell — auth, rail, sidebar, views, modals
 │   ├── config.js   # Supabase keys, build number, optional Gmail client id
-│   ├── js/         # 26 focused modules (tasks, mail, word, calendar, theme, …)
+│   ├── js/         # 33 focused modules (tasks, mail, word, calendar, cloud sync, theme, …)
 │   └── sw.js       # Offline shell cache
-├── supabase/       # schema.sql, forward migrations, device-session edge function
+├── supabase/       # schema.sql, forward migrations, device-session and gmail-oauth edge functions
 ├── android/        # Kotlin WebView host + WorkManager/AlarmManager reminders
 ├── DOCUMENTATION.md# Deep dive: schema, every feature, every module
 └── README.md       # You are here

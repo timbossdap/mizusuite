@@ -37,3 +37,30 @@ create policy "delete own tasks" on tasks
 
 -- Helpful index for the sync worker's "what's due soon" query
 create index if not exists tasks_due_at_idx on tasks (user_id, due_at) where completed = false;
+
+-- Generic user-scoped storage for Word documents, calendar items, local mail,
+-- projects/tags and UI preferences. Mirrors supabase/migration_v8_cloud_items.sql.
+create table if not exists public.cloud_items (
+  user_id    uuid not null references auth.users (id) on delete cascade,
+  collection text not null,
+  item_id    text not null,
+  payload    jsonb,
+  updated_at timestamptz not null default now(),
+  deleted    boolean not null default false,
+  primary key (user_id, collection, item_id)
+);
+
+create index if not exists cloud_items_user_collection_idx
+  on public.cloud_items (user_id, collection);
+
+alter table public.cloud_items enable row level security;
+
+drop policy if exists "cloud_items own rows" on public.cloud_items;
+create policy "cloud_items own rows"
+  on public.cloud_items
+  for all
+  to authenticated
+  using (user_id = auth.uid())
+  with check (user_id = auth.uid());
+
+grant select, insert, update, delete on public.cloud_items to authenticated;

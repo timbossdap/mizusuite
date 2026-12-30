@@ -960,6 +960,16 @@ async function mailOpenUnifiedMessage(message) {
 function mailOpen(folder) {
   const app = $("app");
   if (!app) return;
+  // Check for the gmail-oauth function early so a later Reconnect click is
+  // not waiting on the network inside the gesture that opens Google's popup.
+  if (
+    window.MailGmail &&
+    typeof window.MailGmail.prewarm === "function" &&
+    typeof window.MailGmail.accounts === "function" &&
+    window.MailGmail.accounts().length
+  ) {
+    window.MailGmail.prewarm();
+  }
   if (!mailGmailReady()) mailLoad();
   if (typeof window.closeWordEditor === "function" && window.WordEditor && window.WordEditor.isOpen()) {
     window.closeWordEditor();
@@ -1449,6 +1459,7 @@ function mailGmailConnectFlow() {
 function mailOpenGmailAccountDialog(prefill, note) {
   const overlay = $("mailGmailAccountOverlay");
   if (!overlay) return;
+  if (window.MailGmail && typeof window.MailGmail.prewarm === "function") window.MailGmail.prewarm();
   const input = $("mailGmailAccountEmail");
   if (input) input.value = prefill || "";
   const hint = $("mailGmailAccountNote");
@@ -1661,10 +1672,14 @@ function mailSidebarLiveWidth() {
 }
 
 function mailSaveSidebarWidth() {
+  const width = String(Math.round(mailSidebarLiveWidth()));
   try {
-    localStorage.setItem(MAIL_SIDEBAR_WIDTH_KEY, String(Math.round(mailSidebarLiveWidth())));
+    localStorage.setItem(MAIL_SIDEBAR_WIDTH_KEY, width);
   } catch (error) {
     // Private modes can refuse storage; the width still holds for this session.
+  }
+  if (window.CloudSync && typeof window.CloudSync.put === "function") {
+    window.CloudSync.put("mail_sidebar_width", "default", width);
   }
 }
 

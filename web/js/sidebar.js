@@ -40,9 +40,13 @@ function navViewItems() {
 }
 
 function navSaveOrder() {
+  const order = navViewItems().map((item) => item.dataset.navKey);
   try {
-    localStorage.setItem(NAV_ORDER_KEY, JSON.stringify(navViewItems().map((item) => item.dataset.navKey)));
+    localStorage.setItem(NAV_ORDER_KEY, JSON.stringify(order));
   } catch (e) {}
+  if (window.CloudSync && typeof window.CloudSync.put === "function") {
+    window.CloudSync.put("nav_order", "default", order);
+  }
 }
 
 function navApplyOrder() {

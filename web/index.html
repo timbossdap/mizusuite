@@ -7,8 +7,8 @@
 <link rel="manifest" href="manifest.json" />
 <meta name="theme-color" content="#171015" />
 <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><rect width=%22100%22 height=%22100%22 rx=%2224%22 fill=%22%23ddaacc%22/><path d=%22M25 52 L42 68 L76 32%22 stroke=%22%2335111f%22 stroke-width=%2210%22 fill=%22none%22 stroke-linecap=%22round%22 stroke-linejoin=%22round%22/></svg>" />
-<link rel="stylesheet" href="style.css?v=72" />
-<script src="theme.js?v=72"></script>
+<link rel="stylesheet" href="style.css?v=74" />
+<script src="theme.js?v=74"></script>
 <!-- Google Identity Services loads on demand from js/mail-gmail.js when Gmail
      connect/renew actually needs it, so a cold start never opens a Google
      popup or downloads the sign-in script. -->
@@ -765,7 +765,7 @@
           <li>Open <a href="https://console.cloud.google.com/apis/credentials" data-gcloud="https://console.cloud.google.com/apis/credentials" target="_blank" rel="noopener">Credentials</a> → <strong>Create credentials</strong> → <strong>OAuth client ID</strong> → <strong>Web application</strong>. Under <strong>Authorized JavaScript origins</strong>, add this exact origin (no path):
             <div class="mail-setup-uri"><code id="mailGmailOriginUri"></code><button id="mailGmailCopyOrigin" class="mail-mini-btn" type="button">Copy</button></div>
           </li>
-          <li>Copy the <strong>OAuth 2.0 Client ID</strong> (it ends with <code>.apps.googleusercontent.com</code>) and paste it below. No client secret is needed.</li>
+          <li>Copy the <strong>OAuth 2.0 Client ID</strong> (it ends with <code>.apps.googleusercontent.com</code>) and paste it below. No client secret belongs in this page; only the optional <code>gmail-oauth</code> function keeps it in Supabase secrets.</li>
         </ol>
         <p class="mail-setup-note"><strong>Using a school or work Google account?</strong> Sign in with that account when Google asks. You can create the Cloud project and OAuth client with a personal Google account; it can still authorize a school mailbox if IT allows the app. If your Workspace admin blocks third-party apps, Google returns <em>Access blocked</em> (<code>admin_policy_enforced</code> or <code>access_denied</code>): ask IT to allow this OAuth client and the Gmail scopes above. If the consent screen is still in Testing, only the test users you added can connect. Publishing an External app with the Gmail scope requires Google's verification review, so for personal use keeping it in Testing is usually easier. <strong>When you connect, Mail asks which address to use:</strong> type your personal address there so Google opens that account even if the browser is signed in to a school account.</p>
         <label class="mail-compose-field">
@@ -773,7 +773,8 @@
           <input id="mailGmailClientId" type="text" placeholder="1234567890-abc123.apps.googleusercontent.com" autocomplete="off" spellcheck="false" />
         </label>
         <p id="mailGmailSetupError" class="mail-compose-error hidden"></p>
-        <p class="mail-setup-note">Google sign-in opens in a small window. Your password is only entered on Google's page, and the app never sees it. Disconnect any time from the Mail sidebar.</p>
+        <p class="mail-setup-note">Google sign-in opens in a small window once to connect. Your password is only entered on Google's page, and the app never sees it. Disconnect any time from the Mail sidebar.</p>
+        <p class="mail-setup-note"><strong>Silent renewal:</strong> deploy the optional <code>gmail-oauth</code> Supabase Edge Function and set <code>GOOGLE_OAUTH_CLIENT_SECRET</code> (see <code>supabase/functions/gmail-oauth/README.md</code>). After one connect, Gmail renews in the background over HTTPS without opening any Google window. Without it, use Reconnect when the hour-long token expires.</p>
       </div>
       <div class="mail-compose-foot">
         <button id="mailGmailSetupCancel" class="btn-ghost" type="button">Cancel</button>
@@ -2083,7 +2084,7 @@
   </div>
 </div>
 
-<script src="config.js?v=72"></script>
+<script src="config.js?v=74"></script>
 <!-- Pinned: the unversioned @2 alias is cached for a week, and older 2.x
      builds deadlocked on the auth lock, which made every REST call time out. -->
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.120.0"></script>
@@ -2091,37 +2092,38 @@
 <!-- .docx support loads on demand from js/word-editor.js only when an import
      or export starts, so people who never open Word never download it. -->
 <!-- Modular Application Scripts -->
-<script src="js/state.js?v=72"></script>
-<script src="js/calendar-manager.js?v=72"></script>
-<script src="js/date-utils.js?v=72"></script>
-<script src="js/attachments.js?v=72"></script>
-<script src="js/project-tags.js?v=72"></script>
-<script src="js/notifications.js?v=72"></script>
-<script src="js/tasks-data.js?v=72"></script>
-<script src="js/date-picker.js?v=72"></script>
-<script src="js/smart-input.js?v=72"></script>
-<script src="js/task-edit.js?v=72"></script>
-<script src="js/view-upcoming.js?v=72"></script>
-<script src="js/view-standard.js?v=72"></script>
-<script src="js/view-filters.js?v=72"></script>
-<script src="js/view-reporting.js?v=72"></script>
-<script src="js/holidays.js?v=72"></script>
-<script src="js/view-calendar.js?v=72"></script>
-<script src="js/render-core.js?v=72"></script>
-<script src="js/nav-controls.js?v=72"></script>
-<script src="js/rail-drag.js?v=72"></script>
-<script src="js/device-pairing.js?v=72"></script>
-<script src="js/profile-settings.js?v=72"></script>
-<script src="js/sidebar.js?v=72"></script>
-  <script src="js/mail-data.js?v=72"></script>
-  <script src="js/mail-gmail.js?v=72"></script>
-  <script src="js/mail.js?v=72"></script>
-<script src="js/search.js?v=72"></script>
-<script src="js/word-editor.js?v=72"></script>
-<script src="js/export.js?v=72"></script>
-<script src="js/keyboard-shortcuts.js?v=72"></script>
-<script src="js/intent-actions.js?v=72"></script>
-<script src="js/app-shortcuts.js?v=72"></script>
-<script src="js/auth.js?v=72"></script>
+<script src="js/state.js?v=74"></script>
+<script src="js/cloud-sync.js?v=74"></script>
+<script src="js/calendar-manager.js?v=74"></script>
+<script src="js/date-utils.js?v=74"></script>
+<script src="js/attachments.js?v=74"></script>
+<script src="js/project-tags.js?v=74"></script>
+<script src="js/notifications.js?v=74"></script>
+<script src="js/tasks-data.js?v=74"></script>
+<script src="js/date-picker.js?v=74"></script>
+<script src="js/smart-input.js?v=74"></script>
+<script src="js/task-edit.js?v=74"></script>
+<script src="js/view-upcoming.js?v=74"></script>
+<script src="js/view-standard.js?v=74"></script>
+<script src="js/view-filters.js?v=74"></script>
+<script src="js/view-reporting.js?v=74"></script>
+<script src="js/holidays.js?v=74"></script>
+<script src="js/view-calendar.js?v=74"></script>
+<script src="js/render-core.js?v=74"></script>
+<script src="js/nav-controls.js?v=74"></script>
+<script src="js/rail-drag.js?v=74"></script>
+<script src="js/device-pairing.js?v=74"></script>
+<script src="js/profile-settings.js?v=74"></script>
+<script src="js/sidebar.js?v=74"></script>
+  <script src="js/mail-data.js?v=74"></script>
+  <script src="js/mail-gmail.js?v=74"></script>
+  <script src="js/mail.js?v=74"></script>
+<script src="js/search.js?v=74"></script>
+<script src="js/word-editor.js?v=74"></script>
+<script src="js/export.js?v=74"></script>
+<script src="js/keyboard-shortcuts.js?v=74"></script>
+<script src="js/intent-actions.js?v=74"></script>
+<script src="js/app-shortcuts.js?v=74"></script>
+<script src="js/auth.js?v=74"></script>
 </body>
 </html>

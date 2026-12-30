@@ -93,6 +93,9 @@
     } catch (err) {
       /* private mode: the order simply does not survive a reload */
     }
+    if (window.CloudSync && typeof window.CloudSync.put === "function") {
+      window.CloudSync.put("rail_order", "default", order);
+    }
   }
 
   function applyOrder() {

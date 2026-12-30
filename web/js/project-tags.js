@@ -14,12 +14,18 @@ function saveCustomProjects() {
   try {
     localStorage.setItem(CUSTOM_PROJECTS_KEY, JSON.stringify(customProjects));
   } catch (_) {}
+  if (window.CloudSync && typeof window.CloudSync.put === "function") {
+    window.CloudSync.put("projects", "default", customProjects);
+  }
 }
 
 function saveCustomLabels() {
   try {
     localStorage.setItem(CUSTOM_LABELS_KEY, JSON.stringify(customLabels));
   } catch (_) {}
+  if (window.CloudSync && typeof window.CloudSync.put === "function") {
+    window.CloudSync.put("labels", "default", customLabels);
+  }
 }
 
 function normalizeItemName(value) {

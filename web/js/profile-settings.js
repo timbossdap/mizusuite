@@ -945,6 +945,9 @@ function renderSettingsTabContent(tab) {
       const val = Math.max(1, Math.min(50, parseInt(e.target.value, 10) || 5));
       e.target.value = val;
       localStorage.setItem("tasks_daily_goal", String(val));
+      if (window.CloudSync && typeof window.CloudSync.put === "function") {
+        window.CloudSync.put("daily_goal", "default", String(val));
+      }
       render();
     });
   } else {
@@ -1257,6 +1260,14 @@ function cloudSyncSummaryText() {
       parts.push(`Database missing ${missing.join(", ")} — run supabase/migration_v4.sql.`);
     }
   }
+  const cloudError = typeof window !== "undefined" && window.CloudSync && typeof window.CloudSync.lastError === "function"
+    ? window.CloudSync.lastError()
+    : null;
+  if (cloudError && cloudError.missingTable) {
+    parts.push("Database missing cloud_items — run supabase/migration_v8_cloud_items.sql.");
+  } else if (cloudError && cloudError.message) {
+    parts.push(`Documents/settings sync failure (${cloudError.op || "sync"}): ${cloudError.message}`);
+  }
   // Only relevant while something is stuck; a healthy sync should not keep
   // showing an old network problem.
   const diagnosis = count > 0 && !tokenTooLarge && typeof readLastDiagnosis === "function" ? readLastDiagnosis() : null;
@@ -1402,7 +1413,15 @@ function wireAccountTabEvents(container) {
     if (!button) return;
     button.disabled = true;
     button.textContent = "Retrying…";
-    await syncPendingTasks();
+    try {
+      const jobs = [syncPendingTasks()];
+      if (window.CloudSync && typeof window.CloudSync.syncNow === "function") {
+        jobs.push(window.CloudSync.syncNow());
+      }
+      await Promise.all(jobs);
+    } catch (error) {
+      console.warn("Manual sync retry failed:", error);
+    }
     const summary = $("cloudSyncSummary");
     if (summary) summary.textContent = cloudSyncSummaryText();
     button.disabled = false;
@@ -1669,27 +1688,48 @@ async function handleProviderButtonClick(provider) {
 // ---------- Delete account ----------
 async function handleAccountExportData() {
   if (!currentUser) return;
-  const { data, error } = await sb.from("tasks").select("*").eq("user_id", currentUser.id);
-  if (error) { alert(error.message); return; }
-  const payload = {
-    exported_at: new Date().toISOString(),
-    account: { email: currentUser.email, name: accountDisplayName() },
-    tasks: data || []
-  };
-  const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = `mizusuite-export-${new Date().toISOString().split("T")[0]}.json`;
-  a.click();
-  URL.revokeObjectURL(url);
+  const tasksRequest = sb.from("tasks").select("*").eq("user_id", currentUser.id);
+  let cloudResult = { data: [], error: null };
+  try {
+    const cloudRequest = sb.from("cloud_items").select("*").eq("user_id", currentUser.id);
+    const results = await Promise.all([tasksRequest, cloudRequest]);
+    const taskResult = results[0] || {};
+    cloudResult = results[1] || { data: [], error: null };
+    if (taskResult.error) { alert(taskResult.error.message); return; }
+    const payload = {
+      exported_at: new Date().toISOString(),
+      account: { email: currentUser.email, name: accountDisplayName() },
+      tasks: taskResult.data || [],
+      cloud_items: cloudResult.error ? [] : (cloudResult.data || []),
+      local_cloud_data: window.CloudSync && typeof window.CloudSync.exportLocal === "function"
+        ? window.CloudSync.exportLocal()
+        : {},
+      pending_cloud_items: window.CloudSync && typeof window.CloudSync.pendingChanges === "function"
+        ? window.CloudSync.pendingChanges()
+        : [],
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `mizusuite-export-${new Date().toISOString().split("T")[0]}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  } catch (error) {
+    alert((error && error.message) || "Could not export your data.");
+  }
 }
 
 async function handleAccountDelete() {
   if (!currentUser) return;
-  const typed = window.prompt('This permanently deletes all your tasks and signs you out. Type "DELETE" to confirm.');
+  const typed = window.prompt('This permanently deletes all your tasks, documents, notes, and settings and signs you out. Type "DELETE" to confirm.');
   if (typed !== "DELETE") return;
   await sb.from("tasks").delete().eq("user_id", currentUser.id);
+  try {
+    await sb.from("cloud_items").delete().eq("user_id", currentUser.id);
+  } catch (error) {
+    console.warn("Cloud items delete failed:", error);
+  }
   alert("Your data has been deleted. For full account removal, contact support - closing your session now.");
   await handleSignOut();
 }

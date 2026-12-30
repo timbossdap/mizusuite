@@ -93,6 +93,9 @@ function saveCalendarMode() {
   try {
     localStorage.setItem(CAL_MODE_KEY, calendarMode);
   } catch (_) {}
+  if (window.CloudSync && typeof window.CloudSync.put === "function") {
+    window.CloudSync.put("calendar_mode", "default", calendarMode);
+  }
 }
 
 function readCalendarLayers() {
@@ -118,6 +121,9 @@ function saveCalendarLayers() {
     // Individual feeds keep their own on/off flag inside the same object.
     localStorage.setItem(CAL_LAYERS_KEY, JSON.stringify(calendarLayers));
   } catch (_) {}
+  if (window.CloudSync && typeof window.CloudSync.put === "function") {
+    window.CloudSync.put("calendar_layers", "default", calendarLayers);
+  }
 }
 
 function readCalendarBirthdays() {
@@ -142,6 +148,9 @@ function saveCalendarBirthdays() {
   try {
     localStorage.setItem(CAL_BIRTHDAYS_KEY, JSON.stringify(calendarBirthdays));
   } catch (_) {}
+  if (window.CloudSync && typeof window.CloudSync.syncCollection === "function") {
+    window.CloudSync.syncCollection("calendar_birthdays", calendarBirthdays);
+  }
 }
 
 // Event notes and user-created events are local to the signed-in account, so
@@ -174,6 +183,7 @@ function readCalendarCustomEvents() {
           ? window.Attachments.list(ev.attachments)
           : (Array.isArray(ev.attachments) ? ev.attachments : []),
         created_at: ev.created_at || "",
+        updatedAt: Number(ev.updatedAt) || Date.parse(ev.updated_at || ev.created_at || "") || 0,
       }));
   } catch (_) {
     return [];
@@ -184,6 +194,11 @@ function saveCalendarCustomEvents() {
   try {
     localStorage.setItem(calendarLocalScope(CAL_CUSTOM_EVENTS_KEY), JSON.stringify(calendarCustomEvents));
   } catch (_) {}
+  if (window.CloudSync && typeof window.CloudSync.syncCollection === "function") {
+    window.CloudSync.syncCollection("calendar_events", calendarCustomEvents, {
+      updatedAt: (ev) => (ev && (ev.updatedAt || Date.parse(ev.created_at || ""))) || 0,
+    });
+  }
 }
 
 function readCalendarEventNotes() {
@@ -209,10 +224,28 @@ function calendarLocalEventNote(id) {
 
 function saveCalendarLocalEventNote(id, data) {
   const all = readCalendarEventNotes();
-  all[id] = { notes: data.notes || "", attachments: Array.isArray(data.attachments) ? data.attachments : [] };
+  const notes = String(data && data.notes != null ? data.notes : "");
+  const attachments = Array.isArray(data && data.attachments) ? data.attachments : [];
+  if (!notes.trim() && !attachments.length) {
+    if (id in all) {
+      delete all[id];
+      if (window.CloudSync && typeof window.CloudSync.remove === "function") {
+        window.CloudSync.remove("calendar_event_notes", id);
+      }
+    }
+  } else {
+    all[id] = { notes, attachments };
+  }
   try {
     localStorage.setItem(calendarLocalScope(CAL_EVENT_NOTES_KEY), JSON.stringify(all));
   } catch (_) {}
+  if (window.CloudSync && typeof window.CloudSync.syncCollection === "function") {
+    window.CloudSync.syncCollection(
+      "calendar_event_notes",
+      Object.keys(all).map((key) => ({ id: key, value: all[key] })),
+      { updatedAt: () => Date.now() }
+    );
+  }
 }
 
 /** Re-reads the per-account local events when the signed-in account changes. */
@@ -1333,6 +1366,7 @@ function calendarCreateCustomEvent(data) {
     notes: String((data && data.notes) || ""),
     attachments: Array.isArray(data && data.attachments) ? data.attachments : [],
     created_at: new Date().toISOString(),
+    updatedAt: Date.now(),
   };
   calendarCustomEvents.push(ev);
   saveCalendarCustomEvents();
@@ -1430,6 +1464,7 @@ function calendarPersistActiveEvent() {
     if (ev) {
       ev.notes = notes;
       ev.attachments = attachments;
+      ev.updatedAt = Date.now();
       saveCalendarCustomEvents();
     }
     item.customEvent.notes = notes;

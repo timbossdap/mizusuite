@@ -452,9 +452,15 @@ function clearSyncError() {
 }
 
 function pendingChangeCount() {
+  const cloudPending = typeof window !== "undefined"
+    && window.CloudSync
+    && typeof window.CloudSync.pendingCount === "function"
+    ? window.CloudSync.pendingCount()
+    : 0;
   return getPendingTasks().length
     + Object.keys(getPendingUpdates()).length
-    + getPendingDeletes().length;
+    + getPendingDeletes().length
+    + cloudPending;
 }
 
 let syncRetryAttempts = 0;
@@ -2023,14 +2029,23 @@ function formatConnectionReport(report) {
 // Writes are queued in localStorage; this hands the user a copy they can keep
 // even if the browser profile is wiped.
 function exportPendingChanges() {
+  const cloudPending = typeof window !== "undefined"
+    && window.CloudSync
+    && typeof window.CloudSync.pendingChanges === "function"
+    ? window.CloudSync.pendingChanges()
+    : [];
   const payload = {
     exported_at: new Date().toISOString(),
     account: currentUser ? { id: currentUser.id, email: currentUser.email || null } : null,
     pending_inserts: getPendingTasks(),
     pending_updates: getPendingUpdates(),
     pending_deletes: getPendingDeletes(),
+    pending_cloud_items: cloudPending,
     last_error: readLastSyncError(),
     last_diagnosis: readLastDiagnosis(),
+    last_cloud_error: typeof window !== "undefined" && window.CloudSync && typeof window.CloudSync.lastError === "function"
+      ? window.CloudSync.lastError()
+      : null,
   };
   const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
   const url = URL.createObjectURL(blob);

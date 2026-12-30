@@ -275,6 +275,9 @@
     try {
       localStorage.setItem(REGION_KEY, code || "AUTO");
     } catch (err) {}
+    if (window.CloudSync && typeof window.CloudSync.put === "function") {
+      window.CloudSync.put("holiday_region", "default", code || "AUTO");
+    }
     cache = {};
   }
 

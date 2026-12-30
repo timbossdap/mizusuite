@@ -162,6 +162,21 @@ async function onSignedIn(session) {
   // that lock until it times out, so let the callback return first.
   setTimeout(() => {
     loadTasks().catch((error) => console.warn("Initial task load failed:", error));
+    if (window.CloudSync && typeof window.CloudSync.start === "function") {
+      try {
+        const started = window.CloudSync.start(session.user.id);
+        if (started && typeof started.catch === "function") {
+          started.catch((error) => console.warn("Cloud items restore failed:", error));
+        }
+      } catch (error) {
+        console.warn("Cloud items restore failed:", error);
+      }
+    }
+    if (typeof loadMizukanvasTargetProject === "function") {
+      loadMizukanvasTargetProject()
+        .then(() => { if (typeof render === "function") render(); })
+        .catch(() => {});
+    }
   }, 0);
   // A tool launcher (?tool=calendar, etc.) opens before the first paint so the
   // Tasks screen never flashes in between.
@@ -173,6 +188,9 @@ async function onSignedIn(session) {
 }
 
 async function handleSignOut() {
+  if (window.CloudSync && typeof window.CloudSync.stop === "function") {
+    try { window.CloudSync.stop(); } catch (_) {}
+  }
   await sb.auth.signOut();
   if (window.AndroidBridge && window.AndroidBridge.onSignOut) window.AndroidBridge.onSignOut();
   location.reload();
